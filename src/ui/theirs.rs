@@ -171,9 +171,11 @@ impl Ui {
     /// Puts what somebody has on Spotify into the open library.
     pub(super) fn load_theirs(self: &Rc<Self>) {
         let app = self.app.clone();
+        Page::get(&self.window).set_library_waits(true);
         spawn(
             move || app.spotify.library(),
             |ui, r| {
+                Page::get(&ui.window).set_library_waits(false);
                 if !ui.app.spotify.signed_in() && r.is_ok() {
                     return;
                 }

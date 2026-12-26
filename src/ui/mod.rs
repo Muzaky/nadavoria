@@ -486,6 +486,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
     Prefs::get(&ui.window).set_signed_in(ui.app.account.signed_in());
     ui.connect();
     ui.dress();
+    ui.show_choices();
     ui.go(Place::Home);
     ui.learn_likes();
     ui.show_player();

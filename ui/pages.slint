@@ -111,6 +111,12 @@ component Notice inherits VerticalLayout {
     in property <string> text;
     alignment: start;
     spacing: 14px;
+    // Spotify's mark in its place.
+    in property <bool> spotify;
+    if root.spotify: HorizontalLayout {
+        alignment: center;
+        Mark { spotify: true; size: 40px; }
+    }
     if root.icon != "": Icon { text: root.icon; font-size: 32px; color: Theme.dim; }
     Text {
         text: root.text;
@@ -395,8 +401,9 @@ export component Content inherits Rectangle {
                 y: max(list.begins + 20px, (list.height - Theme.covered) * 0.42);
                 width: list.wide;
                 opacity: root.arrive;
-                text: Page.nothing;
-                if Page.nav == Nav.queue || Page.nav == Nav.library: HorizontalLayout {
+                property <bool> waits: Page.nav == Nav.library && Page.library-waits;
+                text: self.waits ? "Loading your Spotify library…" : Page.nothing;
+                if Page.nav == Nav.queue || (Page.nav == Nav.library && !Page.library-waits): HorizontalLayout {
                     alignment: center;
                     Button { text: "Find music"; primary: true; clicked => { Backend.go(Nav.search); } }
                 }
@@ -411,11 +418,8 @@ export component Content inherits Rectangle {
                 width: list.wide;
                 opacity: root.arrive;
                 icon: Page.join == 0 ? "\u{E7BA}" : "";
+                spotify: Page.join == 2;
                 text: Page.join == 2 && Prefs.spotify-busy ? "Finish signing in in the window that opened. Close it to cancel." : Page.problem;
-                if Page.join == 2: HorizontalLayout {
-                    alignment: center;
-                    Mark { spotify: true; size: 40px; ink: Theme.text; }
-                }
                 if Page.join == 2: HorizontalLayout {
                     alignment: center;
                     Button {
