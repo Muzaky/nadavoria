@@ -81,9 +81,9 @@ impl Ui {
             let app = self.app.clone();
             let ask = move || {
                 let shelves = app.spotify.home()?;
-                // Of the same page, so it is there already.
-                let own = app.spotify.library().inspect_err(|e| log::line(&format!("no library of Spotify: {e}")));
-                Ok(views::spotify_home(shelves, own.unwrap_or_default().playlists))
+                let own = app.spotify.first_playlists();
+                let own = own.inspect_err(|e| log::line(&format!("no playlists of Spotify: {e}")));
+                Ok(views::spotify_home(shelves, own.unwrap_or_default()))
             };
             spawn(ask, move |ui, r| ui.home_came(ticket, false, r));
         }

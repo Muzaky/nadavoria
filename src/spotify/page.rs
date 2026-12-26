@@ -11,7 +11,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use webview2_com::{
-    AddScriptToExecuteOnDocumentCreatedCompletedHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler,
     Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, ICoreWebView2, ICoreWebView2_8,
     },
@@ -35,6 +35,7 @@ use crate::{
 /// As large as a window of a browser, so that the page is laid out in full.
 const SIZE: (i32, i32) = (1100, 900);
 const TOO_LONG: Duration = Duration::from_secs(25);
+const BRIEF: Duration = Duration::from_secs(6);
 /// A browser needs memory; starting it again takes some 3 seconds.
 const IDLE: Duration = Duration::from_secs(60);
 /// The cookie that says somebody is signed in.
@@ -51,6 +52,8 @@ pub struct Job {
     pub offset: u32,
     /// Not what the page was answered earlier.
     pub fresh: bool,
+    /// Nice to have, but not worth a long wait.
+    pub brief: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -91,12 +94,35 @@ impl Reader {
         if !here {
             self.seen.clear();
             self.url = job.url.clone();
-            if unsafe { self.page.Navigate(&HSTRING::from(&job.url)) }.is_err() {
+            if if job.fresh { self.open_anew() } else { self.open() }.is_err() {
                 self.answer(Value::Null, false);
             }
         } else if self.seen.contains_key(&job.kind) {
             self.there();
         }
+    }
+
+    fn open(&self) -> windows::core::Result<()> {
+        unsafe { self.page.Navigate(&HSTRING::from(&self.url)) }
+    }
+
+    /// With what the page kept from the last time it shows home without asking for it, and there would be
+    /// nothing to read. Cookies stay, and with them the sign-in.
+    fn open_anew(&self) -> windows::core::Result<()> {
+        let what = json!({
+            "origin": SITE.trim_end_matches('/'),
+            "storageTypes": "service_workers,cache_storage,indexeddb,local_storage",
+        });
+        let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| {
+            with(|r| {
+                if r.open().is_err() {
+                    r.answer(Value::Null, false);
+                }
+            });
+            Ok(())
+        }));
+        let (method, what) = (HSTRING::from("Storage.clearDataForOrigin"), HSTRING::from(what.to_string()));
+        unsafe { self.page.CallDevToolsProtocolMethod(&method, &what, &done) }
     }
 
     /// The page has the start of what is asked for.
@@ -149,7 +175,7 @@ impl Reader {
     }
 
     fn look(&mut self) {
-        if self.job.as_ref().is_some_and(|(_, since)| since.elapsed() > TOO_LONG) {
+        if self.job.as_ref().is_some_and(|(j, since)| since.elapsed() > if j.brief { BRIEF } else { TOO_LONG }) {
             self.answer(Value::Null, false);
         }
         if self.job.is_none() && self.waiting.is_empty() && self.used.elapsed() > IDLE {

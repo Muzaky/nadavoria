@@ -206,6 +206,14 @@ impl Spotify {
         Ok(parse::home(&self.ask(job)?))
     }
 
+    /// The first playlists somebody has, for home: its page asks for them, too.
+    pub fn first_playlists(&self) -> Result<Vec<Card>> {
+        let mut some = Library::default();
+        let job = Job { url: SITE.into(), kind: "library".into(), brief: true, ..Job::default() };
+        parse::library(&self.ask(job)?, &mut some);
+        Ok(some.playlists)
+    }
+
     pub fn library(&self) -> Result<Library> {
         let mut all = Library::default();
         let mut offset = 0;

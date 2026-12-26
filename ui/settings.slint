@@ -205,7 +205,7 @@ component AccountPart inherits VerticalLayout {
                     font-weight: 700;
                     accessible-role: none;
                 }
-                if !Prefs.signed-in: Mark { spotify: false; size: 24px; }
+                if !Prefs.signed-in: Mark { x: 14px; width: 24px; spotify: false; size: 24px; }
             }
         }
         VerticalLayout {
@@ -286,7 +286,7 @@ component SpotifyPart inherits VerticalLayout {
                     font-weight: 700;
                     accessible-role: none;
                 }
-                if !Prefs.spotify-in: Mark { spotify: true; size: 24px; }
+                if !Prefs.spotify-in: Mark { x: 14px; width: 24px; spotify: true; size: 24px; }
             }
         }
         VerticalLayout {
