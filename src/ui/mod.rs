@@ -1426,10 +1426,14 @@ impl Ui {
     /// What is on this computer shows at once; what YouTube keeps comes after.
     fn load_library(self: &Rc<Self>) {
         let who = self.app.account.profile();
-        let coming: Vec<Track> = self.downloads.borrow().iter().map(|d| d.track.clone()).collect();
+        let shows = self.app.settings.lock().unwrap().shows;
+        let wanted = |t: &Track| shows.has(!t.spotify.is_empty());
+        let coming: Vec<Track> = self.downloads.borrow().iter().map(|d| d.track.clone()).filter(wanted).collect();
+        let mut entries = self.app.cache.entries();
+        entries.retain(|e| wanted(&e.track));
         let (youtube, spotify) = self.shows();
         let (youtube, spotify) = (youtube && who.is_some(), spotify && self.app.spotify.signed_in());
-        let mut blocks = library_sections(youtube, spotify, &self.app.cache.entries(), &coming);
+        let mut blocks = library_sections(youtube, spotify, &entries, &coming);
         let ask = {
             let mut views = self.views.borrow_mut();
             let v = views.now_mut();

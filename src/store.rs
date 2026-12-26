@@ -99,6 +99,13 @@ pub enum Shows {
     Spotify,
 }
 
+impl Shows {
+    /// Whether a song, from Spotify or not, is to be shown.
+    pub fn has(self, spotify: bool) -> bool {
+        self == Self::Both || (self == Self::Spotify) == spotify
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -188,6 +195,15 @@ pub fn usable_folder(typed: &str) -> Result<Option<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_shown_is_of_the_chosen_side() {
+        let both = |s: Shows| (s.has(false), s.has(true));
+        assert_eq!(
+            [Shows::Both, Shows::YouTube, Shows::Spotify].map(both),
+            [(true, true), (true, false), (false, true)]
+        );
+    }
 
     #[test]
     fn typed_folders_are_made_or_refused() {
