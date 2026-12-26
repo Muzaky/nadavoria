@@ -3,7 +3,7 @@
 
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex, MutexGuard, Weak},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -91,6 +91,9 @@ struct Inner {
     loaded_at: Option<Instant>,
 }
 
+/// Says which song on YouTube Music a track from elsewhere is.
+pub type Finder = Box<dyn Fn(&Track) -> Result<Track> + Send + Sync>;
+
 pub struct Player {
     me: Weak<Player>,
     inner: Mutex<Inner>,
@@ -99,6 +102,7 @@ pub struct Player {
     resolver: Arc<Resolver>,
     account: Arc<Account>,
     changed: Box<dyn Fn() + Send + Sync>,
+    pub finder: OnceLock<Finder>,
 }
 
 /// Whether to look up and to fetch the next track, `heard` seconds into one with `left` to go.
@@ -160,7 +164,7 @@ impl Player {
                 reported: false,
                 loaded_at: None,
             };
-            Player { me: me.clone(), inner: Mutex::new(inner), engine, cache, resolver, account, changed }
+            Player { me: me.clone(), inner: Mutex::new(inner), engine, cache, resolver, account, changed, finder: OnceLock::new() }
         })
     }
 
@@ -393,7 +397,7 @@ impl Player {
             if me.lock().generation != generation {
                 return;
             }
-            let sound = me.sound(&track);
+            let sound = me.found(&track).and_then(|t| me.sound(&t));
             let mut i = me.lock();
             if i.generation != generation {
                 return;
@@ -413,6 +417,25 @@ impl Player {
             drop(i);
             (me.changed)();
         });
+    }
+
+    /// The track as YouTube Music has it; from then on the queue holds that one.
+    fn found(&self, t: &Track) -> Result<Track> {
+        if !t.unmatched() {
+            return Ok(t.clone());
+        }
+        let find = self.finder.get().ok_or(Error::Unplayable("it is not from YouTube Music".into()))?;
+        let found = find(t)?;
+        let mut i = self.lock();
+        i.queue.replace(&t.video_id, &found);
+        i.queue_version += 1;
+        // It is still the same song that is being prepared.
+        if let Some(u) = i.upcoming.as_mut().filter(|u| u.id == t.video_id) {
+            u.id = found.video_id.clone();
+        }
+        drop(i);
+        (self.changed)();
+        Ok(found)
     }
 
     fn sound(&self, track: &Track) -> Result<Sound> {
@@ -463,7 +486,7 @@ impl Player {
         let generation = u.generation;
         if fetch && !u.fetching {
             u.fetching = true;
-            worker("next", move || match me.cache.track(&next, &me.resolver) {
+            worker("next", move || match me.found(&next).and_then(|t| me.cache.track(&t, &me.resolver)) {
                 Ok(file) => {
                     let i = me.lock();
                     if i.upcoming.as_ref().is_some_and(|u| u.generation == generation) {
@@ -476,7 +499,10 @@ impl Player {
         } else if resolve && !u.resolving && !u.fetching {
             u.resolving = true;
             worker("next", move || {
-                if !me.cache.has(&next.video_id) {
+                // One that fails is reported when its turn comes.
+                if let Ok(next) = me.found(&next)
+                    && !me.cache.has(&next.video_id)
+                {
                     let _ = me.resolver.resolve(&next.video_id);
                 }
             });
@@ -690,6 +716,52 @@ mod tests {
         assert!(r.changes.load(Relaxed) > 5);
         r.p.toggle();
         wait_for("the last again", || r.playing(C));
+    }
+
+    fn theirs(c: char) -> Track {
+        let uri = format!("spotify:track:{c}");
+        Track { video_id: uri.clone(), spotify: uri, ..t(c) }
+    }
+
+    /// Finds all but `x`, and counts how often it was asked.
+    fn finds(r: &Rig) -> Arc<AtomicUsize> {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let n = asked.clone();
+        let find = move |t: &Track| {
+            n.fetch_add(1, Relaxed);
+            match t.spotify.chars().last() {
+                Some('x') => Err(Error::Unplayable("not there".into())),
+                c => Ok(Track { video_id: c.unwrap().to_string().repeat(11), ..t.clone() }),
+            }
+        };
+        let _ = r.p.finder.set(Box::new(find));
+        asked
+    }
+
+    #[test]
+    fn songs_from_elsewhere_are_found_when_their_turn_comes() {
+        let r = rig(SavedState::default(), false, |_| None);
+        let asked = finds(&r);
+        r.p.play_all("abc".chars().map(theirs).collect(), 0);
+        wait_for("the first", || r.playing(A));
+        let now = r.p.snapshot().track.unwrap();
+        assert_eq!((&*now.title, &*now.spotify), ("title a", "spotify:track:a"));
+        assert!(r.p.queue()[2].unmatched(), "nobody hears that one yet");
+        wait_for("the end", || r.now() == C && !r.p.snapshot().playing);
+        assert!((r.heard() - 36.0).abs() < 0.2, "{}", r.heard());
+        assert_eq!(r.card.rates.lock().unwrap().len(), 1, "no gap");
+        r.p.jump(0);
+        wait_for("the first again", || r.playing(A));
+        assert_eq!(asked.load(Relaxed), 3);
+    }
+
+    #[test]
+    fn a_song_that_is_nowhere_is_skipped() {
+        let r = rig(SavedState::default(), false, |_| None);
+        finds(&r);
+        r.p.play_all("xb".chars().map(theirs).collect(), 0);
+        wait_for("the second", || r.playing(B));
+        assert_eq!(r.p.snapshot().message, "Skipped “title x”: not there");
     }
 
     #[test]
