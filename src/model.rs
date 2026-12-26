@@ -19,6 +19,19 @@ pub struct Track {
     /// Whether the account likes it, where YouTube says so.
     #[serde(skip)]
     pub liked: Option<bool>,
+    /// The address of a song that is from Spotify; empty for one of YouTube's. Until it is found there,
+    /// `video_id` is this, too.
+    pub spotify: String,
+}
+
+/// How the addresses of Spotify's songs begin.
+pub const SPOTIFY_TRACK: &str = "spotify:track:";
+
+impl Track {
+    /// A song of Spotify's that nobody has looked for on YouTube Music yet.
+    pub fn unmatched(&self) -> bool {
+        self.video_id.starts_with(SPOTIFY_TRACK)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

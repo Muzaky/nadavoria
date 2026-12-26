@@ -11,6 +11,7 @@ pub mod innertube;
 pub mod live;
 pub mod log;
 pub mod lyrics;
+pub mod matching;
 pub mod model;
 pub mod net;
 pub mod pack;
