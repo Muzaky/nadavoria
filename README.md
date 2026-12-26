@@ -262,9 +262,9 @@ These are averages of songs at five places, counted in processor cycles, which i
 
 </details>
 
-Memory is the private working set of the app's process. It grows as you browse. If you are signed in to Spotify, its web
-player runs unseen while something is read from there. That takes some 350 MB more, and it closes 15 seconds later. Without
-a Spotify sign-in it never runs.
+Memory is the private working set of the app's process. It grows as you browse. A Spotify sign-in adds no browser
+of its own: its home, library and pages are asked of Spotify's web player directly, and the sign-in window closes when
+you finish.
 
 ## Privacy
 
@@ -275,9 +275,10 @@ Nadavoria has no telemetry. It contacts:
   playlists change when you change them here. New playlists are private.
 - **betterlyrics.org and lrclib.net** when you open the lyrics. They receive the track's video ID, or its title,
   artist, album and length. They never receive your cookies.
-- **Spotify**, only if you sign in to it. Its own web player asks for your Home, library and lists, as in a browser. Nothing
-  you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music for the title and
-  artist, without your account.
+- **Spotify**, only if you sign in to it, and only when you open something from it. Its web player API is asked directly
+  for your Home, library and lists, using your sign-in and a short-lived code; nothing runs in the background, and
+  nothing you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music
+  for the title and artist, without your account.
 - **Discord**, only if you switch on **Settings → Playback → Discord Rich Presence**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit.
@@ -298,9 +299,10 @@ the resulting cookies as plain text in `session.json`.
 > [!WARNING]
 > Anyone who has your `session.json` has access to your account. Do not share it.
 
-**Signing in to Spotify** opens Spotify's own page in such a window, too. The sign-in stays in that browser's files, in the
-folder `spotify`; Nadavoria itself only looks whether there is one. Signing out deletes the folder. Spotify does not offer
-or support this way of reading your library, so it can stop working, and it is at your own risk.
+**Signing in to Spotify** opens Spotify's own page in such a window, too. When the page reaches Spotify signed in, the
+`sp_dc` cookie is kept sealed for your Windows account in `spotify\session.dpapi`, inside the browser's folder; the
+folder is emptied of the browser's own files when you sign out, and everything is deleted. Spotify does not offer or
+support this way of reading your library, so it can stop working, and it is at your own risk.
 
 ### Files
 

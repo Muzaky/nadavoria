@@ -132,9 +132,6 @@ fn main() {
     if args.first().map(String::as_str) == Some("--spotify-sign-in") {
         std::process::exit(if spotify::window().is_ok() { 0 } else { 1 });
     }
-    if args.first().map(String::as_str) == Some("--spotify") {
-        std::process::exit(if spotify::serve().is_ok() { 0 } else { 1 });
-    }
     if let [flag, process] = &args[..]
         && flag == "--after"
         && let Ok(process) = process.parse()
