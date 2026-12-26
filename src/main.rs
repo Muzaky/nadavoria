@@ -12,13 +12,15 @@ use nadavoria::{
     formats::Quality,
     innertube::InnerTube,
     log, lyrics,
+    matching::Matcher,
     model::{Filter, Item, Track},
     net::{Http, Origins, usable_proxy},
     pack,
     player::Player,
     resolver::Resolver,
     romaji::{self, Reader},
-    selftest, signin, spotify,
+    selftest, signin,
+    spotify::{self, Spotify},
     store::{Paths, Settings, read_json},
     ui::{self, App, scene, shell},
     update,
@@ -179,6 +181,15 @@ fn window() -> Result<()> {
         player.say(&note);
     }
     let catalog = Catalog::new(yt.clone(), account.clone());
+    let ask = Catalog::new(yt.clone(), Arc::new(SignedOut));
+    let search = move |q: &str| {
+        let song = |i| if let Item::Track(t) = i { Some(t) } else { None };
+        Ok(ask.search(q, Filter::Songs)?.into_iter().filter_map(song).collect())
+    };
+    let matcher = Arc::new(Matcher::open(paths.data.join("matches.json"), Box::new(search)));
+    let finder = matcher.clone();
+    let _ = player.finder.set(Box::new(move |t| finder.find(t)));
+    let spotify = Spotify::open(&paths.data);
     let settings = settings.into();
-    ui::run(Arc::new(App { player, catalog, cache, account, resolver, http, yt, settings, paths }))
+    ui::run(Arc::new(App { player, catalog, cache, account, spotify, matcher, resolver, http, yt, settings, paths }))
 }

@@ -280,7 +280,9 @@ mod tests {
         assert_eq!(j.url, "https://open.spotify.com/playlist/37i9dQZF1DX4o1oenSJRJd");
         assert_eq!((&*j.kind, &*j.uri), ("playlist", "spotify:playlist:37i9dQZF1DX4o1oenSJRJd"));
         assert_eq!(job(CardKind::Playlist, LIKED).unwrap().url, "https://open.spotify.com/collection/tracks");
-        for bad in ["spotify:playlist:../../logout", "spotify:album:a", "spotify:playlist:", "PL123", "spotify:playlist:a?b=c"] {
+        for bad in
+            ["spotify:playlist:../../logout", "spotify:album:a", "spotify:playlist:", "PL123", "spotify:playlist:a?b=c"]
+        {
             assert!(job(CardKind::Playlist, bad).is_none(), "{bad}");
         }
     }

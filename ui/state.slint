@@ -2,10 +2,10 @@ export enum Nav { home, search, library, history, queue, now-playing, settings, 
 export enum Phase { blank, loading, ready, failed }
 export enum RowKind { heading, track, cards, strip }
 export enum Saved { no, coming, yes, failed }
-export enum Do { play, play-next, append, download, forget, artist, album, remove, radio, like, unlike, to-playlist, take-out }
+export enum Do { play, play-next, append, download, forget, artist, album, remove, radio, like, unlike, to-playlist, take-out, another }
 
 // Only a song has an id.
-export struct CardData { id: string, title: string, subtitle: string, thumb: string, round: bool, liked: bool, heart: bool }
+export struct CardData { id: string, title: string, subtitle: string, thumb: string, round: bool, liked: bool, heart: bool, spotify: bool }
 export struct Row {
     kind: RowKind,
     y: length,
@@ -20,6 +20,8 @@ export struct Row {
     time: string,
     thumb: string,
     explicit: bool,
+    // From there, and not from YouTube.
+    spotify: bool,
     saved: Saved,
     progress: float,
     has-artist: bool,
@@ -51,6 +53,12 @@ export global Page {
     in property <string> problem;
     in property <string> nothing;
     in property <bool> can-retry;
+    // Where to sign in for it: 1 YouTube, 2 Spotify.
+    in property <int> join;
+    // It is a page of Spotify's.
+    in property <bool> spotify;
+    // Home shows YouTube's shelves, and Spotify's are on their way.
+    in property <bool> waits-for-spotify;
     in property <bool> can-go-back;
     in property <bool> has-tracks;
     in property <[Row]> rows;
@@ -91,6 +99,15 @@ export global Prefs {
     // YouTube does not take the stored sign-in any more.
     in property <bool> refused;
     in property <string> account-note;
+    in property <bool> spotify-in;
+    in property <string> spotify-name;
+    in property <string> spotify-initial;
+    in property <bool> spotify-busy;
+    // Spotify does not take the stored sign-in any more.
+    in property <bool> spotify-refused;
+    in property <string> spotify-note;
+    // Whose music shows: 0 both, 1 YouTube, 2 Spotify.
+    in property <int> shows;
     // Emptied as soon as it is handed over.
     in-out property <string> pasted;
     in property <string> theme;
@@ -128,6 +145,7 @@ export global Now {
     in property <string> title;
     in property <string> artist;
     in property <bool> has-artist;
+    in property <bool> spotify;
     in property <string> thumb;
     in property <bool> playing;
     in property <bool> buffering;
@@ -238,6 +256,10 @@ export global Backend {
     callback sign-in();
     callback sign-in-with(string);
     callback sign-out();
+    callback sign-in-spotify();
+    callback sign-out-spotify();
+    // Whose music shows, as `Prefs.shows`.
+    callback show(int);
     callback switch-account(int);
     callback set-theme(string);
     callback new-theme();
@@ -297,6 +319,8 @@ export global Backend {
     // The player's width, height and radius, for `Theme.panel-art`.
     callback player-sized(length, length, length);
     pure callback time(float) -> string;
+    // Spotify's mark or YouTube's, so wide.
+    pure callback mark(bool, length) -> image;
 
     // `version` rises when covers arrived, so that the ones in sight are asked for again.
     in property <int> version;

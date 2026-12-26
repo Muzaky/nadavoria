@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::{Error, Result},
     log,
-    model::Track,
+    model::{SPOTIFY_TRACK, Track},
     store::{read_json, write_json},
 };
 
@@ -57,9 +57,32 @@ const VERSIONS: [(&str, &str); 29] = [
 ];
 /// Words in brackets that say nothing about the recording.
 const NOISE: [&str; 26] = [
-    "official", "audio", "video", "music", "lyrics", "lyric", "visualizer", "visualiser", "mono", "stereo", "deluxe",
-    "edition", "remaster", "remastered", "version", "original", "single", "album", "radio", "edit", "explicit", "clean",
-    "hd", "hq", "bonus", "track",
+    "official",
+    "audio",
+    "video",
+    "music",
+    "lyrics",
+    "lyric",
+    "visualizer",
+    "visualiser",
+    "mono",
+    "stereo",
+    "deluxe",
+    "edition",
+    "remaster",
+    "remastered",
+    "version",
+    "original",
+    "single",
+    "album",
+    "radio",
+    "edit",
+    "explicit",
+    "clean",
+    "hd",
+    "hq",
+    "bonus",
+    "track",
 ];
 
 fn mark(c: char) -> bool {
@@ -237,6 +260,14 @@ impl Matcher {
         Some(Track { video_id: m.video_id.clone(), duration_s, ..t.clone() })
     }
 
+    /// The video of a song of Spotify's, by its address there.
+    pub fn known_id(&self, uri: &str) -> Option<String> {
+        if !uri.starts_with(SPOTIFY_TRACK) {
+            return None;
+        }
+        self.known.lock().unwrap().get(uri).map(|m| m.video_id.clone()).filter(|id| !id.is_empty())
+    }
+
     /// The song as it can be played: with the words and the picture that Spotify gives it.
     pub fn find(&self, t: &Track) -> Result<Track> {
         if let Some(t) = self.known(t) {
@@ -297,8 +328,14 @@ mod tests {
             (t("Snooze", "SZA", 202), t("Snooze (Acoustic)", "SZA, Justin Bieber", 202)),
             (t("Espresso", "Sabrina Carpenter", 175), t("Espresso (Sped Up)", "Sabrina Carpenter", 175)),
             (t("Espresso", "Sabrina Carpenter", 175), t("Espresso (Instrumental)", "Sabrina Carpenter", 175)),
-            (t("Hungry Like the Wolf", "Duran Duran", 221), t("Hungry Like the Wolf (Night Version)", "Duran Duran", 221)),
-            (t("Total Eclipse", "Bonnie Tyler", 267), t("Total Eclipse (Re-Recorded / Remastered)", "Bonnie Tyler", 267)),
+            (
+                t("Hungry Like the Wolf", "Duran Duran", 221),
+                t("Hungry Like the Wolf (Night Version)", "Duran Duran", 221),
+            ),
+            (
+                t("Total Eclipse", "Bonnie Tyler", 267),
+                t("Total Eclipse (Re-Recorded / Remastered)", "Bonnie Tyler", 267),
+            ),
             (t("Somebody To Love", "Queen", 296), t("I Was Born To Love You", "Queen", 296)),
             (t("Smoke on the Water", "Deep Purple", 342), t("Smoke on the Water", "Deep Purple", 581)),
         ] {
@@ -310,12 +347,18 @@ mod tests {
     fn the_same_recording_is_taken_under_another_name() {
         for (want, got) in [
             (t("Come Together - Remastered 2009", "The Beatles", 259), t("Come Together", "The Beatles", 260)),
-            (t("Peaches (feat. Daniel Caesar)", "Justin Bieber, Daniel Caesar", 198), t("Peaches", "Justin Bieber", 198)),
+            (
+                t("Peaches (feat. Daniel Caesar)", "Justin Bieber, Daniel Caesar", 198),
+                t("Peaches", "Justin Bieber", 198),
+            ),
             (t("夜に駆ける", "YOASOBI", 261), t("Racing into the Night", "YOASOBI", 261)),
             (t("Highway to Hell", "AC/DC", 208), t("Highway To Hell", "ACDC", 209)),
             (t("Could You Be Loved", "Bob Marley & The Wailers", 237), t("Could You Be Loved", "Bob Marley", 237)),
             (t("Déjà Vu", "Beyoncé", 240), t("Deja Vu (Official Audio)", "Beyonce", 241)),
-            (t("Holding Out - From \"Footloose\" Soundtrack", "Bonnie Tyler", 348), t("Holding Out", "Bonnie Tyler", 348)),
+            (
+                t("Holding Out - From \"Footloose\" Soundtrack", "Bonnie Tyler", 348),
+                t("Holding Out", "Bonnie Tyler", 348),
+            ),
             (t("Dance (After Dark)", "X", 200), t("Dance After Dark", "X", 200)),
             (t("Wild (Live)", "X", 200), t("Wild - Live at Home", "X", 201)),
             (t("Lilin Kecil", "Monica", 0), t("Lilin Kecil", "Monica", 201)),
@@ -334,12 +377,19 @@ mod tests {
         let mut asked = vec![];
         let found = look(&want, &[], &mut |q| {
             asked.push(q.to_string());
-            Ok(if asked.len() == 2 { vec![t("Like a Prayer", "Madonna", 341)] } else { vec![t("Angel", "Madonna", 237)] })
+            Ok(if asked.len() == 2 {
+                vec![t("Like a Prayer", "Madonna", 341)]
+            } else {
+                vec![t("Angel", "Madonna", 237)]
+            })
         });
         assert_eq!(found.unwrap().unwrap().duration_s, 341);
         assert_eq!(asked, ["Like a Prayer Madonna", "Madonna Like a Prayer"]);
         assert!(look(&want, &[], &mut |_| Ok(vec![])).unwrap().is_none());
-        assert!(matches!(look(&want, &[], &mut |_| Err(Error::Http(503))), Err(Error::Http(503))), "not the same as none");
+        assert!(
+            matches!(look(&want, &[], &mut |_| Err(Error::Http(503))), Err(Error::Http(503))),
+            "not the same as none"
+        );
     }
 
     #[test]
@@ -356,7 +406,8 @@ mod tests {
             Matcher::open(d.path().join("matches.json"), Box::new(search))
         };
         let uri = "spotify:track:1".to_string();
-        let song = Track { video_id: uri.clone(), spotify: uri, thumb: "theirs".into(), ..t("Song - Remaster", "X", 200) };
+        let song =
+            Track { video_id: uri.clone(), spotify: uri, thumb: "theirs".into(), ..t("Song - Remaster", "X", 200) };
         let m = open();
         assert!(m.known(&song).is_none());
         let found = m.find(&song).unwrap();

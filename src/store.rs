@@ -91,6 +91,14 @@ pub fn write(p: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Shows {
+    #[default]
+    Both,
+    YouTube,
+    Spotify,
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -99,6 +107,8 @@ pub struct Settings {
     pub cache_limit_mb: u32,
     pub proxy: String,
     pub close_to_tray: bool,
+    /// Whose music Home and Library show.
+    pub shows: Shows,
     /// Similar songs follow when the queue ends.
     pub endless: bool,
     /// Others see it, so only when asked for.
@@ -135,6 +145,7 @@ impl Default for Settings {
             cache_limit_mb: 2048,
             proxy: String::new(),
             close_to_tray: true,
+            shows: Shows::Both,
             endless: true,
             discord: false,
             romaji: false,

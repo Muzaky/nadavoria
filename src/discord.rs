@@ -81,6 +81,10 @@ impl Discord {
         let Some(t) = s.track.as_ref().filter(|_| s.playing) else {
             return self.told.take().map(|_| None);
         };
+        // Not found yet, so there is no page to lead to.
+        if t.unmatched() {
+            return None;
+        }
         let began = now_ms.saturating_sub((s.position_s * 1000.0) as u64);
         let length = if s.live { 0 } else { (s.duration_s * 1000.0) as u64 };
         if let Some((id, was, at)) = &self.told

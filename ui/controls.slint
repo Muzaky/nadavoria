@@ -151,6 +151,23 @@ export component Icon inherits Text {
     accessible-role: none;
 }
 
+// Says where the song beside it is from.
+export component Mark inherits VerticalLayout {
+    in property <bool> spotify;
+    in property <length> size: Theme.small-size;
+    in property <color> ink: Theme.dim;
+    alignment: center;
+    horizontal-stretch: 0;
+    Image {
+        width: root.size;
+        height: root.size;
+        source: Backend.mark(root.spotify, root.size);
+        colorize: root.ink;
+        accessible-role: image;
+        accessible-label: root.spotify ? "From Spotify" : "From YouTube";
+    }
+}
+
 // Shows who has the keyboard, around its parent.
 export component Ring inherits Rectangle {
     in property <bool> on;

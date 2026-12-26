@@ -255,7 +255,10 @@ mod tests {
         let t = track(&song(1)).unwrap();
         assert!(t.unmatched());
         assert_eq!((&*t.title, &*t.artist, t.duration_s, t.explicit), ("Song 1", "Ann, Bo", 201, true));
-        assert_eq!((t.artist_id.as_deref(), t.album_id.as_deref()), (Some("spotify:artist:a"), Some("spotify:album:x")));
+        assert_eq!(
+            (t.artist_id.as_deref(), t.album_id.as_deref()),
+            (Some("spotify:artist:a"), Some("spotify:album:x"))
+        );
         assert_eq!(t.thumb, "https://img.test/300");
         for other in ["spotify:episode:e", "spotify:local:a:b:c:1", ""] {
             assert!(track(&json!({"uri": other, "name": "x"})).is_none(), "{other}");

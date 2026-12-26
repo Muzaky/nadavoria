@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Button, Cover, Icon, IconButton, Ring, Title } from "controls.slint";
+import { Button, Cover, Icon, IconButton, Mark, Ring, Title } from "controls.slint";
 import { Backend, Do, Nav, Now, Page, Prefs, Row, RowKind, Saved, CardData } from "state.slint";
 
 global Last {
@@ -16,7 +16,7 @@ component TrackRow inherits Rectangle {
     // Buttons that only matter to who points at the row; the menu opens without them, too.
     property <bool> near: touch.has-hover || play.has-hover || more.has-hover || love.has-hover || scope.has-focus || dots.has-focus || heart.has-focus;
     accessible-role: list-item;
-    accessible-label: root.data.title + ", " + root.data.artist;
+    accessible-label: root.data.title + ", " + root.data.artist + (root.data.spotify ? ", from Spotify" : ", from YouTube");
     accessible-item-selected: root.current;
     accessible-action-default => { root.press(); }
     // Who came by mouse sees where they are.
@@ -54,6 +54,7 @@ component TrackRow inherits Rectangle {
             if root.data.ours: MenuItem { title: "Remove from this playlist"; activated => { root.do(Do.take-out); } }
             if root.data.saved == Saved.no || root.data.saved == Saved.failed: MenuItem { title: "Download"; activated => { root.do(Do.download); } }
             if root.data.saved == Saved.yes || root.data.saved == Saved.coming: MenuItem { title: "Remove download"; activated => { root.do(Do.forget); } }
+            if root.data.spotify: MenuItem { title: "Wrong song? Try another"; activated => { root.do(Do.another); } }
             if root.data.has-artist: MenuItem { title: "Go to artist"; activated => { root.do(Do.artist); } }
             if root.data.has-album: MenuItem { title: "Go to album"; activated => { root.do(Do.album); } }
         }
@@ -118,11 +119,16 @@ component TrackRow inherits Rectangle {
                         font-weight: 600;
                         overflow: elide;
                     }
-                    Text {
-                        text: root.data.saved == Saved.failed ? "Not downloaded" : (root.data.explicit ? "Explicit · " : "") + root.data.artist;
-                        color: root.data.saved == Saved.failed ? Theme.error : Theme.dim;
-                        font-size: Theme.small-size;
-                        overflow: elide;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Mark { spotify: root.data.spotify; }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.data.saved == Saved.failed ? "Not downloaded" : (root.data.explicit ? "Explicit · " : "") + root.data.artist;
+                            color: root.data.saved == Saved.failed ? Theme.error : Theme.dim;
+                            font-size: Theme.small-size;
+                            overflow: elide;
+                        }
                     }
                 }
                 if root.width > 640px: Text {
@@ -205,7 +211,7 @@ component CardView inherits Rectangle {
     callback seen(bool);
     width: Theme.card-size;
     accessible-role: button;
-    accessible-label: root.card.title + ", " + root.card.subtitle;
+    accessible-label: root.card.title + ", " + root.card.subtitle + (root.card.spotify ? ", from Spotify" : ", from YouTube");
     accessible-action-default => { root.clicked(); }
     menu := ContextMenuArea {
         enabled: root.song;
@@ -276,12 +282,17 @@ component CardView inherits Rectangle {
                     horizontal-alignment: root.card.round ? center : left;
                     overflow: elide;
                 }
-                Text {
-                    text: root.card.subtitle;
-                    color: Theme.dim;
-                    font-size: Theme.small-size;
-                    horizontal-alignment: root.card.round ? center : left;
-                    overflow: elide;
+                HorizontalLayout {
+                    alignment: root.card.round ? center : start;
+                    spacing: 6px;
+                    Mark { spotify: root.card.spotify; }
+                    Text {
+                        max-width: Theme.card-size - Theme.small-size - 6px;
+                        text: root.card.subtitle;
+                        color: Theme.dim;
+                        font-size: Theme.small-size;
+                        overflow: elide;
+                    }
                 }
             }
         }

@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Edge, Halves, IconButton, Link, Slider, Swap, Toggle, Verge } from "controls.slint";
+import { Edge, Halves, IconButton, Link, Mark, Slider, Swap, Toggle, Verge } from "controls.slint";
 import { Backend, Nav, Now, Page } from "state.slint";
 
 export component PlayBar inherits Rectangle {
@@ -66,11 +66,16 @@ export component PlayBar inherits Rectangle {
             ink: Now.any ? Theme.text : Theme.dim;
             weight: 600;
         }
-        if Now.any: Link {
-            text: Now.buffering ? "Buffering…" : Now.artist;
-            size: Theme.small-size;
-            enabled: Now.has-artist;
-            clicked => { Backend.open-artist(); }
+        if Now.any: HorizontalLayout {
+            spacing: 6px;
+            Mark { spotify: Now.spotify; }
+            Link {
+                horizontal-stretch: 1;
+                text: Now.buffering ? "Buffering…" : Now.artist;
+                size: Theme.small-size;
+                enabled: Now.has-artist;
+                clicked => { Backend.open-artist(); }
+            }
         }
     }
 

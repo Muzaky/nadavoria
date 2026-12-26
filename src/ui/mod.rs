@@ -2,10 +2,12 @@
 //! It runs on the main thread; whatever waits runs on a worker and comes back with `later`.
 
 pub mod images;
+mod marks;
 mod mine;
 pub(crate) mod pixel;
 pub mod scene;
 pub mod shell;
+mod theirs;
 pub mod views;
 
 use std::{
@@ -33,6 +35,7 @@ use crate::{
     innertube::InnerTube,
     log,
     lyrics::{self, Lyrics, Part},
+    matching::Matcher,
     model::{CardKind, Filter, Item, Track},
     net::Http,
     pack::{self, Art},
@@ -41,7 +44,8 @@ use crate::{
     resolver::Resolver,
     romaji::{self, Reader},
     shop, signin,
-    store::{Paths, Settings, usable_folder, write_json},
+    spotify::{self, Spotify, is_theirs},
+    store::{Paths, Settings, Shows, usable_folder, write_json},
     theme::{self, Theme},
     tone::{self, Tone},
     update,
@@ -50,8 +54,8 @@ use images::Images;
 use mine::Likes;
 use shell::{Action, Media};
 use views::{
-    Block, Items, Layout, Loaded, Place, RowRef, Sizes, State, Strip, Views, blocks, format_size, format_time, home,
-    library_sections, section,
+    Block, Items, Join, Layout, Loaded, Place, RowRef, SPOTIFYS, Sizes, State, Strip, THEIRS, Views, blocks,
+    format_size, format_time, library_sections, section,
 };
 
 /// Home changes over the day.
@@ -60,8 +64,6 @@ const HOME_KEEPS: Duration = Duration::from_secs(30 * 60);
 const HISTORY_KEEPS: Duration = Duration::from_secs(60);
 /// Answers of a long playlist's tracks, some 100 each.
 const MAX_MORE: usize = 50;
-/// Of the library's sections, those that YouTube fills when signed in.
-const THEIRS: std::ops::Range<usize> = 1..4;
 /// Rows built beyond both edges, so that a quick scroll shows no gap.
 const SPARE: f32 = 300.0;
 /// Between cards; `card-gap` in `ui/theme.slint`.
@@ -106,6 +108,9 @@ pub struct App {
     pub catalog: Catalog,
     pub cache: Arc<Cache>,
     pub account: Arc<Account>,
+    pub spotify: Spotify,
+    /// Finds the songs of Spotify on YouTube Music.
+    pub matcher: Arc<Matcher>,
     pub resolver: Arc<Resolver>,
     pub http: Arc<Http>,
     pub yt: Arc<InnerTube>,
@@ -245,6 +250,7 @@ struct Ui {
     downloads: RefCell<Vec<Coming>>,
     accounts: RefCell<Vec<Profile>>,
     likes: RefCell<Likes>,
+    homes: RefCell<theirs::Homes>,
     /// The queue that songs were asked for last, and when to ask again if that failed.
     radio: RefCell<(u64, Option<Instant>)>,
     /// The song that a playlist is being chosen for.
@@ -442,6 +448,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         downloads: RefCell::default(),
         accounts: RefCell::default(),
         likes: RefCell::default(),
+        homes: RefCell::default(),
         radio: RefCell::new((u64::MAX, None)),
         putting: RefCell::default(),
         words: RefCell::default(),
@@ -510,7 +517,8 @@ fn card(c: &crate::model::Card) -> CardData {
         subtitle: c.subtitle.as_str().into(),
         thumb: c.thumb.as_str().into(),
         round: c.kind == CardKind::Artist,
-        liked: c.id == "LM",
+        liked: c.id == "LM" || c.id == spotify::LIKED,
+        spotify: is_theirs(&c.id),
         ..CardData::default()
     }
 }
@@ -523,6 +531,7 @@ fn cover(i: &Item) -> CardData {
             title: t.title.as_str().into(),
             subtitle: with_plays(t, " • "),
             thumb: t.thumb.as_str().into(),
+            spotify: !t.spotify.is_empty(),
             ..CardData::default()
         },
     }
@@ -758,7 +767,14 @@ impl Ui {
             ui.romanize();
         });
         on!(on_heart, |ui| ui.heart());
-        on!(on_choose_list, |ui| ui.app.player.snapshot().track.into_iter().for_each(|t| ui.choose_list(t)));
+        on!(on_choose_list, |ui| {
+            if let Some(t) = ui.app.player.snapshot().track {
+                ui.matched(t, |ui, t| ui.choose_list(t));
+            }
+        });
+        on!(on_show, |ui, i| ui.show_only([Shows::Both, Shows::YouTube, Shows::Spotify][(i as usize).min(2)]));
+        on!(on_sign_in_spotify, |ui| ui.spotify(|s| s.sign_in()));
+        on!(on_sign_out_spotify, |ui| ui.spotify(|s| s.sign_out()));
         on!(on_put_in, |ui, id, name| ui.put_in(Some(id.into()), name.into()));
         on!(on_put_in_new, |ui, name| ui.put_in(None, name.into()));
         on!(on_ask_lists, |ui| ui.ask_lists());
@@ -874,6 +890,11 @@ impl Ui {
             CloseRequestResponse::HideWindow
         });
         b.on_time(|s| format_time(s as f64).into());
+        let me = Rc::downgrade(self);
+        b.on_mark(move |spotify, side| {
+            let Some(ui) = me.upgrade() else { return Default::default() };
+            marks::mark(spotify, (side * ui.window.window().scale_factor()).round().clamp(1.0, 200.0) as u32)
+        });
         let me = Rc::downgrade(self);
         b.on_cover(move |url, side, _| {
             let Some(ui) = me.upgrade() else { return slint::Image::default() };
@@ -1317,17 +1338,7 @@ impl Ui {
         };
         let app = self.app.clone();
         let ask: Box<dyn FnOnce() -> Result<Loaded> + Send> = match place {
-            Place::Home => Box::new(move || {
-                let (shelves, playlists) = std::thread::scope(|s| {
-                    let ask = || app.catalog.library(LibraryList::Playlists);
-                    let playlists = app.account.signed_in().then(|| s.spawn(ask));
-                    (app.catalog.home(), playlists.and_then(|p| p.join().ok()))
-                });
-                let playlists = playlists.and_then(|p| {
-                    p.inspect_err(|e| app.player.say(&format!("Your playlists could not be loaded: {e}"))).ok()
-                });
-                Ok(Loaded { blocks: home(shelves?, playlists), ..Loaded::default() })
-            }),
+            Place::Home => return self.load_home(),
             Place::Section(shelf) => Box::new(move || {
                 let page = shelf.more.as_ref().map_or(Ok(vec![]), |m| app.catalog.all_of(m));
                 let page = page.or_else(|e| if e.retryable() { Err(e) } else { Ok(vec![]) })?;
@@ -1351,7 +1362,7 @@ impl Ui {
                 Ok(Loaded { blocks: blocks(vec![shelf]), ..Loaded::default() })
             }),
             Place::Page(kind, id) => Box::new(move || {
-                let p = app.catalog.open(kind, &id)?;
+                let p = if is_theirs(&id) { app.spotify.page(kind, &id)? } else { app.catalog.open(kind, &id)? };
                 let mut all = vec![];
                 if !p.tracks.is_empty() {
                     all.push(Block { title: String::new(), items: Items::Tracks(p.tracks), more: None });
@@ -1416,29 +1427,40 @@ impl Ui {
     fn load_library(self: &Rc<Self>) {
         let who = self.app.account.profile();
         let coming: Vec<Track> = self.downloads.borrow().iter().map(|d| d.track.clone()).collect();
-        let mut blocks = library_sections(who.is_some(), &self.app.cache.entries(), &coming);
+        let (youtube, spotify) = self.shows();
+        let (youtube, spotify) = (youtube && who.is_some(), spotify && self.app.spotify.signed_in());
+        let mut blocks = library_sections(youtube, spotify, &self.app.cache.entries(), &coming);
         let ask = {
             let mut views = self.views.borrow_mut();
             let v = views.now_mut();
             let since = v.loaded_at.filter(|t| t.elapsed() < HOME_KEEPS);
-            if who.is_some() && v.blocks.len() == blocks.len() {
-                blocks.splice(THEIRS, v.blocks.drain(THEIRS));
+            let same = v.blocks.iter().map(|b| &b.title).eq(blocks.iter().map(|b| &b.title));
+            if same {
+                let theirs = 1..blocks.len() - 1;
+                blocks.splice(theirs.clone(), v.blocks.drain(theirs));
             }
             let scroll = v.scroll;
             let ticket = views.begin();
             views.finish(ticket, Ok(Loaded { blocks, ..Loaded::default() }));
             let v = views.now_mut();
             v.scroll = scroll;
-            if since.is_some() {
+            if since.is_some() && same {
                 v.loaded_at = since;
             }
-            who.is_some() && since.is_none()
+            since.is_none() || !same
         };
         self.show_page();
         if !ask {
             return;
         }
-        for (i, list) in [LibraryList::Playlists, LibraryList::Albums, LibraryList::Artists].into_iter().enumerate() {
+        if spotify {
+            self.load_theirs();
+        }
+        if !youtube {
+            return;
+        }
+        for (list, title) in [LibraryList::Playlists, LibraryList::Albums, LibraryList::Artists].into_iter().zip(THEIRS)
+        {
             let (app, who) = (self.app.clone(), who.clone());
             spawn(
                 move || app.catalog.library(list),
@@ -1448,7 +1470,7 @@ impl Ui {
                     let Some(v) = views.find(&Place::Library).filter(|_| ui.app.account.profile() == who) else {
                         return;
                     };
-                    match (r, v.blocks.get_mut(THEIRS.start + i)) {
+                    match (r, v.blocks.iter_mut().find(|b| b.title == title)) {
                         (Ok(cards), Some(Block { items: Items::Cards(c), .. })) => {
                             // Liked songs stay in front of the playlists.
                             c.retain(|c| c.id == "LM");
@@ -1476,7 +1498,7 @@ impl Ui {
         let (Some(token), true) = (token, left > 0) else { return };
         let app = self.app.clone();
         spawn(
-            move || app.catalog.more(&token),
+            move || if is_theirs(&token) { app.spotify.more(&token) } else { app.catalog.more(&token) },
             move |ui, r| {
                 let Ok((tracks, more)) = r else { return };
                 let mut views = ui.views.borrow_mut();
@@ -1534,8 +1556,15 @@ impl Ui {
             State::Blank => (Phase::Blank, "", false),
             State::Loading => (Phase::Loading, "", false),
             State::Ready => (Phase::Ready, "", false),
-            State::Failed { why, retry } => (Phase::Failed, why.as_str(), *retry),
+            State::Failed { why, retry, .. } => (Phase::Failed, why.as_str(), *retry),
         };
+        let join = if let State::Failed { join, .. } = &v.state { *join } else { Join::Nowhere };
+        p.set_join(match join {
+            Join::Nowhere => 0,
+            Join::YouTube => 1,
+            Join::Spotify => 2,
+        });
+        p.set_spotify(matches!(&v.place, Place::Page(_, id) if is_theirs(id)));
         p.set_problem(why.into());
         p.set_can_retry(retry);
         p.set_phase(phase);
@@ -1613,7 +1642,8 @@ impl Ui {
 
     /// The card with what the account thinks of its song.
     fn loved(&self, c: CardData) -> CardData {
-        CardData { heart: self.likes.borrow().has(&c.id), ..c }
+        let id = self.app.matcher.known_id(&c.id).map_or(c.id, Into::into);
+        CardData { heart: self.likes.borrow().has(&id), id, ..c }
     }
 
     fn row(&self, v: &views::View, r: &RowRef) -> Row {
@@ -1625,6 +1655,7 @@ impl Ui {
             }
             RowRef::Track(b, i) => {
                 let t = &v.blocks[*b].tracks()[*i];
+                let t = &self.app.matcher.known(t).unwrap_or_else(|| t.clone());
                 let (saved, progress) = self.saved(&t.video_id);
                 let time = if t.duration_s > 0 { format_time(t.duration_s as f64) } else { String::new() };
                 Row {
@@ -1638,6 +1669,7 @@ impl Ui {
                     time: time.into(),
                     thumb: t.thumb.as_str().into(),
                     explicit: t.explicit,
+                    spotify: !t.spotify.is_empty(),
                     saved,
                     progress,
                     has_artist: t.artist_id.is_some(),
@@ -1690,14 +1722,18 @@ impl Ui {
             };
             let Some(t) = all.get(index) else { return };
             let place = &views.now().place;
-            (t.clone(), index, all, *place == Place::Queue, *place == Place::Search)
+            let track = self.app.matcher.known(t).unwrap_or_else(|| t.clone());
+            (track, index, all, *place == Place::Queue, *place == Place::Search)
         };
+        // For these it has to be a song of YouTube Music.
+        if track.unmatched() && matches!(what, Do::Radio | Do::Like | Do::Unlike | Do::ToPlaylist | Do::Download) {
+            return self.matched(track, move |ui, t| ui.act_on(what, t));
+        }
         let player = &self.app.player;
         match what {
             Do::Play if in_queue => player.jump(index),
             // The other results are not what somebody searched for: songs like this one follow.
             Do::Play if searched && self.app.settings.lock().unwrap().endless => player.play_all(vec![track], 0),
-            Do::Radio => self.start_radio(track),
             Do::Play => {
                 player.play_all(all, index);
                 self.queued_here();
@@ -1715,6 +1751,25 @@ impl Ui {
             Do::Remove => player.with_queue(|q| q.remove(index)),
             Do::Artist => track.artist_id.into_iter().for_each(|id| self.go(Place::Page(CardKind::Artist, id))),
             Do::Album => track.album_id.into_iter().for_each(|id| self.go(Place::Page(CardKind::Album, id))),
+            Do::TakeOut => self.take_out(track),
+            Do::Another => self.another(track),
+            Do::Radio | Do::Like | Do::Unlike | Do::ToPlaylist | Do::Download => self.act_on(what, track),
+            Do::Forget => {
+                self.downloads.borrow_mut().retain(|d| d.track.video_id != track.video_id);
+                if let Err(e) = self.app.cache.remove(&track.video_id) {
+                    player.say(&e.to_string());
+                }
+                self.files_changed();
+            }
+        }
+    }
+
+    /// What can be done with a song of YouTube Music only.
+    fn act_on(self: &Rc<Self>, what: Do, track: Track) {
+        match what {
+            Do::Radio => self.start_radio(track),
+            Do::ToPlaylist => self.choose_list(track),
+            Do::Download => self.download(track),
             Do::Like | Do::Unlike => {
                 let on = what == Do::Like;
                 let told = if on { "is in your liked songs now" } else { "is not in your liked songs any more" };
@@ -1723,16 +1778,7 @@ impl Ui {
                     self.tell(&told);
                 }
             }
-            Do::ToPlaylist => self.choose_list(track),
-            Do::TakeOut => self.take_out(track),
-            Do::Download => self.download(track),
-            Do::Forget => {
-                self.downloads.borrow_mut().retain(|d| d.track.video_id != track.video_id);
-                if let Err(e) = self.app.cache.remove(&track.video_id) {
-                    player.say(&e.to_string());
-                }
-                self.files_changed();
-            }
+            _ => {}
         }
     }
 
@@ -1752,7 +1798,7 @@ impl Ui {
 
     /// Gets songs like the last of the queue while that plays.
     fn keep_going(self: &Rc<Self>, s: &Snapshot) {
-        let Some(t) = s.track.as_ref().filter(|_| s.last && s.playing && !s.live) else { return };
+        let Some(t) = s.track.as_ref().filter(|t| s.last && s.playing && !s.live && !t.unmatched()) else { return };
         let asked = matches!(&*self.radio.borrow(), (version, again) if *version == s.queue_version
             && again.is_none_or(|at| Instant::now() < at));
         if !asked && self.app.settings.lock().unwrap().endless {
@@ -2010,6 +2056,7 @@ impl Ui {
         p.set_data_saver(s.quality == Quality::DataSaver);
         p.set_close_to_tray(s.close_to_tray);
         p.set_endless(s.endless);
+        p.set_shows(s.shows as i32);
         p.set_discord(s.discord);
         p.set_look_for_updates(s.look_for_updates);
         p.set_limit_mb(s.cache_limit_mb as i32);
@@ -2018,6 +2065,7 @@ impl Ui {
 
     fn show_settings(self: &Rc<Self>, ask: bool) {
         self.show_choices();
+        self.show_spotify();
         let p = Prefs::get(&self.window);
         p.set_version(env!("CARGO_PKG_VERSION").into());
         self.show_folder();
@@ -2116,6 +2164,10 @@ impl Ui {
         *self.words_of.borrow_mut() = t.video_id.clone();
         if t.video_id.is_empty() {
             return self.show_words(None, "Play a track to see its lyrics.", false);
+        }
+        if t.unmatched() {
+            // They come once it is found.
+            return self.show_words(None, "Looking for lyrics…", false);
         }
         let known = self.words.borrow().iter().find(|(id, _)| *id == t.video_id).map(|(_, l)| l.clone());
         if let Some(l) = known {
@@ -2588,6 +2640,7 @@ impl Ui {
         n.set_title(t.title.as_str().into());
         n.set_artist(t.artist.as_str().into());
         n.set_has_artist(t.artist_id.is_some());
+        n.set_spotify(!t.spotify.is_empty());
         n.set_thumb(t.thumb.as_str().into());
         self.show_heart(&t.video_id);
         if let Some(f) = &*self.floating.borrow() {
@@ -2602,10 +2655,11 @@ impl Ui {
         }
         self.recolor(false);
 
-        if self.queue_version.replace(s.queue_version) != s.queue_version
-            && self.views.borrow().now().place == Place::Queue
-        {
-            self.load();
+        if self.queue_version.replace(s.queue_version) != s.queue_version {
+            self.learn_ids();
+            if self.views.borrow().now().place == Place::Queue {
+                self.load();
+            }
         }
         if self.wants_words() && *self.words_of.borrow() != t.video_id {
             self.load_words();

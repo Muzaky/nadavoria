@@ -164,7 +164,16 @@ impl Player {
                 reported: false,
                 loaded_at: None,
             };
-            Player { me: me.clone(), inner: Mutex::new(inner), engine, cache, resolver, account, changed, finder: OnceLock::new() }
+            Player {
+                me: me.clone(),
+                inner: Mutex::new(inner),
+                engine,
+                cache,
+                resolver,
+                account,
+                changed,
+                finder: OnceLock::new(),
+            }
         })
     }
 

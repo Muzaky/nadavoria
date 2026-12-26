@@ -178,7 +178,10 @@ fn japanese_is_read() {
 fn spotifys_page_gives_what_the_app_reads() {
     use nadavoria::spotify::{Library, parse};
     use serde_json::{Value, json};
-    use std::{io::{BufRead, BufReader, Write}, process::{Command, Stdio}};
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+    };
     if live().is_none() {
         return;
     }
@@ -221,6 +224,24 @@ fn spotifys_page_gives_what_the_app_reads() {
     let p = parse::page(CardKind::Artist, id, 0, &ask(job)).unwrap();
     assert!(p.tracks.len() >= 5 && p.shelves.len() >= 2);
     assert_eq!(parse::library(&Value::Null, &mut Library::default()), (0, 0));
+    let catalog = Catalog::new(live().unwrap(), Arc::new(SignedOut));
+    let songs = move |q: &str| {
+        let track = |i| if let Item::Track(t) = i { Some(t) } else { None };
+        Ok(catalog.search(q, Filter::Songs)?.into_iter().filter_map(track).collect())
+    };
+    let m = nadavoria::matching::Matcher::open(d.path().join("matches.json"), Box::new(songs));
+    let found = first.tracks.iter().take(10).filter(|t| {
+        let f = m.find(t);
+        println!(
+            "{} - {} ({} s): {:?}",
+            t.artist,
+            t.title,
+            t.duration_s,
+            f.as_ref().map(|f| (&f.video_id, f.duration_s))
+        );
+        f.is_ok()
+    });
+    assert!(found.count() >= 9);
     child.kill().unwrap();
     child.wait().unwrap();
 }
