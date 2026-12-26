@@ -36,8 +36,24 @@ use crate::{
 const SIZE: (i32, i32) = (1100, 900);
 const TOO_LONG: Duration = Duration::from_secs(25);
 const BRIEF: Duration = Duration::from_secs(6);
-/// A browser needs memory; starting it again takes some 3 seconds.
-const IDLE: Duration = Duration::from_secs(60);
+/// A browser needs some 350 MB; starting it again takes 3 seconds.
+const IDLE: Duration = Duration::from_secs(15);
+/// What the page loads and nobody sees or needs: pictures, letters and those who count visitors.
+const NEEDLESS: [&str; 13] = [
+    "*.woff*",
+    "*.mp4*",
+    "*i.scdn.co*",
+    "*mosaic.scdn.co*",
+    "*image-cdn*",
+    "*pickasso*",
+    "*googletagmanager.com*",
+    "*google-analytics.com*",
+    "*analytics.google.com*",
+    "*scorecardresearch.com*",
+    "*fastly-insights.com*",
+    "*ingest.sentry.io*",
+    "*cookielaw.org*",
+];
 /// The cookie that says somebody is signed in.
 const SESSION: &str = "sp_dc";
 
@@ -235,6 +251,11 @@ pub fn serve() -> windows::core::Result<()> {
             Ok(())
         }));
         page.add_NavigationCompleted(&done, &mut token)?;
+        for (method, what) in [("Network.enable", json!({})), ("Network.setBlockedURLs", json!({"urls": NEEDLESS}))] {
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            // Without it the page is only larger.
+            let _ = page.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(what.to_string()), &done);
+        }
         // The page may only be opened once the script is in its place.
         let ready = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|_, _| {
             with(Reader::next);

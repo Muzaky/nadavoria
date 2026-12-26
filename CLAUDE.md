@@ -1,7 +1,7 @@
 # CLAUDE.md — Nadavoria
 
-Desktop music player for YouTube Music: one native Rust process (Slint UI, no webview but for the sign-in window, no local
-server). `core/` is the Python prototype it was ported from, kept as a frozen reference.
+Desktop music player for YouTube Music: one native Rust process (Slint UI, no local server; a webview only
+for the sign-in windows and, in a process of its own, for reading Spotify). `core/` is the Python prototype it was ported from, kept as a frozen reference.
 
 **Read `IMPLEMENTATION_SPEC.md` before touching code.** It holds the exact client descriptors,
 endpoints, parsing paths, format rules, edge cases and the milestone list. Do not re-derive
@@ -25,6 +25,11 @@ src/lyrics.rs             who is asked for lyrics, and in which order; lyrics/tt
 src/ui/mine.rs            likes and playlist changes as the window shows them; src/account.rs sends them
 src/romaji.rs             Japanese lyrics in Latin letters; its dictionary is fetched at the first use
 src/discord.rs            what plays, on the user's Discord profile, through Discord's named pipe; off by default
+src/browser.rs            the WebView2 window that the sign-ins and Spotify's reader share
+src/spotify.rs            Spotify through its own web player, unseen, as `nadavoria --spotify`; page.js hands on what the page
+                          was answered, spotify/parse.rs reads it; ends after 15 s of rest
+src/matching.rs           which song on YouTube Music is the one Spotify means; what it found is kept in matches.json
+src/ui/theirs.rs          Spotify in the window: the two homes in one, its library, its sign-in; marks.rs draws the marks
 src/signin.rs             the sign-in window (WebView2), run as `nadavoria --sign-in`
 src/update.rs             asks GitHub for a newer release and swaps the running exe; releases need `nadavoria.exe` as asset
 src/theme.rs, src/tone.rs a user's theme files, and the cover's colour for the window
@@ -118,5 +123,8 @@ change to the painter, check all of `out/*.theme` again.
    says which index it uses in `ytcfg.SESSION_INDEX`. History pings go to the selected index only.
    A stored cookie YouTube no longer accepts shows `sessionValid: false` in `/api/auth/status` —
    re-paste rather than debugging history.
-9. Lyrics go through the ladder in `src/lyrics.rs` (spec §3.12). A source that is not keyed to the video
+9. Spotify's cookies and tokens stay in its browser's folder and process: never read them out, log them or use them from
+   Rust. YouTube's part of a page never waits for Spotify's. Its songs are looked up only when they are about to play or be
+   used, one search at a time: some 100 quick searches make Google refuse the whole connection for a while.
+10. Lyrics go through the ladder in `src/lyrics.rs` (spec §3.12). A source that is not keyed to the video
    must prove it is of the same recording. Unison's credit line stays.

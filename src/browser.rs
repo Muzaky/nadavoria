@@ -217,9 +217,10 @@ fn open_view(window: HWND, folder: &Path, proxy: Option<&str>) -> windows::core:
     let failed = |_| windows::core::Error::from(E_POINTER);
     let folder = HSTRING::from(folder);
     let options = CoreWebView2EnvironmentOptions::default();
-    if let Some(p) = proxy {
-        unsafe { options.set_additional_browser_arguments(format!("--proxy-server=\"{p}\"")) };
-    }
+    // Drawing on the graphics card costs some 200 MB. The same for all windows: one browser of a folder
+    // that is still closing refuses the next with other options.
+    let proxy = proxy.map(|p| format!(" --proxy-server=\"{p}\"")).unwrap_or_default();
+    unsafe { options.set_additional_browser_arguments(format!("--disable-gpu{proxy}")) };
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let (tx, rx) = mpsc::channel();
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(

@@ -295,6 +295,7 @@ Motion has three speeds, each multiplied by the theme's `motion` (0 stops them):
 - **State:** The chosen one is filled with `text` and written in `background_end`. A row of chips is always one choice out of several: search filters, cache size, channels.
 
 - **Sides:** Two chips, Up next and Lyrics, above the list or the lyrics of what plays. Both belong to Queue in the rail. Library has Library and History in the same place.
+- **Whose music:** All, YouTube and Spotify, under the title of Home and at the right of Library's sides. One setting for both pages.
 
 ### Switch
 For what is on or off: the name and what it means at the left, a 44 × 24px track at the right with a 16px knob. On, the track is `accent` and the knob `on_accent`; off, `text` at 18 % and `text`. The whole line can be clicked.
@@ -325,6 +326,9 @@ Names a symbol, and the key that does the same, once the pointer has rested on i
 
 ### Navigation
 The back button, then five icons (18px) with small names below. Resting items are `dim`, hovered `text`, the current one `accent` on a mark of `text` at 10 %. The mark is one piece that slides from item to item. Pages arrive 36px from the side they lie on: up or down by their order in the rail, from the right when one opens a page within another, from the left on the way back.
+
+### Source mark
+Says where a song, card or page is from: YouTube's or Spotify's sign, drawn by `src/ui/marks.rs` for the exact size and coloured like the words beside it. Never in the brand's own colour (One Hue Rule). It stands before the artist, as large as the small text, and has a name for screen readers.
 
 ### Track Row
 Cover, title over artist, album, time. No separators, no numbers. One click anywhere on it plays; a second quick click changes nothing. Pointing at a row or focusing it lays `text` at 8 % behind it, 10px wider than the row at both sides, and swaps the time for the menu button; pointing also shows play on the cover, or pause when the pointer is on the cover of what plays. The current track's title is `accent`, and its cover keeps the speaker symbol (or play, when paused) on it, because accent and `dim` are too close to tell apart by colour alone.

@@ -206,24 +206,24 @@ fn look(want: &Track, refused: &[String], search: &mut dyn FnMut(&str) -> Result
     let name = want.title.split(" - ").next().unwrap_or_default();
     let who = want.artist.split(", ").next().unwrap_or_default();
     let mut all = vec![];
-    let (mut failed, mut answered) = (None, false);
     for q in [format!("{name} {who}"), format!("{who} {name}"), format!("{name} {who}")] {
         match search(q.trim()) {
-            Ok(t) => {
-                answered = true;
-                all.extend(t);
+            Ok(t) => all.extend(t),
+            Err(e) => {
+                log::line(&format!("search for a song from Spotify: {e:?}"));
+                // Asking on would keep YouTube refusing for longer.
+                return match best(want, &all, refused) {
+                    Some((_, t)) => Ok(Some(t.clone())),
+                    None if e.retryable() => Err(e),
+                    None => Err(Error::Refused("YouTube Music refuses to search right now. Try again later.".into())),
+                };
             }
-            Err(e) => failed = Some(e),
         }
         if best(want, &all, refused).is_some_and(|(s, _)| s >= SURE) {
             break;
         }
     }
-    match (best(want, &all, refused), failed) {
-        (Some((_, t)), _) => Ok(Some(t.clone())),
-        (None, Some(e)) if !answered => Err(e),
-        _ => Ok(None),
-    }
+    Ok(best(want, &all, refused).map(|(_, t)| t.clone()))
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -419,5 +419,18 @@ mod tests {
         assert_eq!(open().find(&song).unwrap().video_id, "second", "none is worse than the last");
         let theirs = t("Any", "Y", 1);
         assert_eq!(m.find(&theirs).unwrap(), theirs, "one of YouTube's is what it is");
+    }
+
+    #[test]
+    fn a_refused_search_is_not_repeated_and_not_taken_for_a_missing_song() {
+        let d = tempfile::tempdir().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let n = asked.clone();
+        // The first answer lacks the song, the second is refused.
+        let search = move |_: &str| if n.fetch_add(1, Relaxed) == 0 { Ok(vec![]) } else { Err(Error::Http(403)) };
+        let m = Matcher::open(d.path().join("m.json"), Box::new(search));
+        let e = m.find(&Track { spotify: "spotify:track:1".into(), ..t("spotify:track:1", "Adele", 295) }).unwrap_err();
+        assert!(e.retryable(), "{e:?}");
+        assert_eq!(asked.load(Relaxed), 2);
     }
 }

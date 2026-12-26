@@ -5,9 +5,9 @@
   <img src="assets/logo/svg/nadavoria-horizontal-plum.svg" alt="Nadavoria" height="96">
 </picture>
 
-**A small, native YouTube Music player for Windows.**
+**A small, native music player for Windows, for YouTube Music and your Spotify library.**
 
-One 14.1 MB program with no browser inside, no background service and no open port.
+One 14.1 MB program with no background service and no open port.
 
 <a href="https://github.com/stakova/nadavoria/releases/latest/download/nadavoria-setup.exe"><img src="docs/buttons/installer.svg" alt="Download the installer for Windows" width="280"></a>
 &nbsp;
@@ -49,6 +49,9 @@ One 14.1 MB program with no browser inside, no background service and no open po
   like it. You can switch endless play off in Settings.
 - **Likes and playlists:** press the heart of a song, or the plus in the player to put it in a playlist. Each song's menu does
   the same. This needs a sign-in.
+- **Your Spotify, too**, if you sign in to it: its Home, your playlists, albums, artists and liked songs. Show YouTube,
+  Spotify or both; a small mark says where each song is from. The sound always comes from YouTube Music, so a song that is
+  not there is skipped. If it plays the wrong one, choose **Wrong song? Try another** in its menu.
 - **Optional sign-in** for Listen again, your playlists, library and history. Everything else works without an account.
 
 <table>
@@ -259,7 +262,9 @@ These are averages of songs at five places, counted in processor cycles, which i
 
 </details>
 
-Memory is the private working set of the app's single process. It grows as you browse.
+Memory is the private working set of the app's process. It grows as you browse. If you are signed in to Spotify, its web
+player runs unseen while something is read from there. That takes some 350 MB more, and it closes 15 seconds later. Without
+a Spotify sign-in it never runs.
 
 ## Privacy
 
@@ -270,6 +275,9 @@ Nadavoria has no telemetry. It contacts:
   playlists change when you change them here. New playlists are private.
 - **betterlyrics.org and lrclib.net** when you open the lyrics. They receive the track's video ID, or its title,
   artist, album and length. They never receive your cookies.
+- **Spotify**, only if you sign in to it. Its own web player asks for your Home, library and lists, as in a browser. Nothing
+  you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music for the title and
+  artist, without your account.
 - **Discord**, only if you switch on **Settings → Playback → Discord Rich Presence**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit.
@@ -289,6 +297,10 @@ the resulting cookies as plain text in `session.json`.
 
 > [!WARNING]
 > Anyone who has your `session.json` has access to your account. Do not share it.
+
+**Signing in to Spotify** opens Spotify's own page in such a window, too. The sign-in stays in that browser's files, in the
+folder `spotify`; Nadavoria itself only looks whether there is one. Signing out deletes the folder. Spotify does not offer
+or support this way of reading your library, so it can stop working, and it is at your own risk.
 
 ### Files
 
