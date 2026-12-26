@@ -172,3 +172,55 @@ fn japanese_is_read() {
         assert!(!dir.exists(), "the next try gets it anew");
     }
 }
+
+/// Spotify's page as the app reads it, but signed out: public pages open, too.
+#[test]
+fn spotifys_page_gives_what_the_app_reads() {
+    use nadavoria::spotify::{Library, parse};
+    use serde_json::{Value, json};
+    use std::{io::{BufRead, BufReader, Write}, process::{Command, Stdio}};
+    if live().is_none() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_nadavoria"))
+        .arg("--spotify")
+        .env("NADA_DATA", d.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut to, mut from) = (child.stdin.take().unwrap(), BufReader::new(child.stdout.take().unwrap()));
+    let mut ask = |job: Value| -> Value {
+        let began = std::time::Instant::now();
+        writeln!(to, "{job}").unwrap();
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        println!("{} {:?}: {} bytes", job["kind"], began.elapsed(), line.len());
+        let a: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!((&a["signed_in"], &a["offline"]), (&json!(false), &json!(false)));
+        a["data"].clone()
+    };
+    let site = "https://open.spotify.com/";
+    let shelves = parse::home(&ask(json!({"url": site, "kind": "home", "fresh": true})));
+    assert!(shelves.iter().any(|s| s.items.iter().any(|i| matches!(i, Item::Track(t) if t.unmatched()))));
+    let id = "spotify:playlist:37i9dQZF1DX4o1oenSJRJd";
+    let list = json!({"url": format!("{site}playlist/37i9dQZF1DX4o1oenSJRJd"), "kind": "playlist", "uri": id});
+    let first = parse::page(CardKind::Playlist, id, 0, &ask(list.clone())).unwrap();
+    let at: u32 = first.more.as_deref().unwrap().rsplit_once('#').unwrap().1.parse().unwrap();
+    let mut rest = list;
+    rest["offset"] = at.into();
+    let rest = parse::page(CardKind::Playlist, id, at, &ask(rest)).unwrap();
+    assert!(rest.tracks.len() > 50 && rest.tracks[0] != first.tracks[0]);
+    assert!(rest.tracks.iter().all(|t| t.duration_s > 0 && t.thumb.starts_with("https://") && !t.artist.is_empty()));
+    let id = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy";
+    let job = json!({"url": format!("{site}album/4aawyAB9vmqN3uQ7FjRGTy"), "kind": "album", "uri": id});
+    assert!(parse::page(CardKind::Album, id, 0, &ask(job)).unwrap().tracks.len() > 10);
+    let id = "spotify:artist:06HL4z0CvFAxyc27GXpf02";
+    let job = json!({"url": format!("{site}artist/06HL4z0CvFAxyc27GXpf02"), "kind": "artist", "uri": id});
+    let p = parse::page(CardKind::Artist, id, 0, &ask(job)).unwrap();
+    assert!(p.tracks.len() >= 5 && p.shelves.len() >= 2);
+    assert_eq!(parse::library(&Value::Null, &mut Library::default()), (0, 0));
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

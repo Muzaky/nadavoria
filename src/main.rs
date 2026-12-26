@@ -18,7 +18,7 @@ use nadavoria::{
     player::Player,
     resolver::Resolver,
     romaji::{self, Reader},
-    selftest, signin,
+    selftest, signin, spotify,
     store::{Paths, Settings, read_json},
     ui::{self, App, scene, shell},
     update,
@@ -126,6 +126,12 @@ fn main() {
     }
     if args.first().map(String::as_str) == Some("--sign-in") {
         std::process::exit(if signin::window().is_ok() { 0 } else { 1 });
+    }
+    if args.first().map(String::as_str) == Some("--spotify-sign-in") {
+        std::process::exit(if spotify::window().is_ok() { 0 } else { 1 });
+    }
+    if args.first().map(String::as_str) == Some("--spotify") {
+        std::process::exit(if spotify::serve().is_ok() { 0 } else { 1 });
     }
     if let [flag, process] = &args[..]
         && flag == "--after"
