@@ -10,7 +10,13 @@ use std::{
 use serde_json::Value;
 use ureq::{
     Agent, Proxy,
+    config::Config,
+    http::Uri,
     tls::{RootCerts, TlsConfig, TlsProvider},
+    unversioned::{
+        resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+        transport::{DefaultConnector, NextTimeout},
+    },
 };
 
 use crate::{
@@ -82,6 +88,30 @@ fn tls() -> TlsConfig {
     TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).build()
 }
 
+/// A phone meets networks whose IPv6 leads nowhere, and each new connection would wait for it. Windows sorts
+/// the addresses itself.
+#[derive(Debug)]
+struct Addresses;
+
+impl Resolver for Addresses {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        let mut found = DefaultResolver::default().resolve(uri, config, timeout)?;
+        if cfg!(not(windows)) {
+            v4_first(&mut found);
+        }
+        Ok(found)
+    }
+}
+
+fn v4_first(all: &mut [std::net::SocketAddr]) {
+    all.sort_by_key(|a| a.is_ipv6());
+}
+
 pub struct Http {
     agent: Agent,
     down: Mutex<HashMap<String, Instant>>,
@@ -97,7 +127,8 @@ impl Http {
             config =
                 config.proxy(Some(Proxy::new(p).map_err(|_| Error::Net("this proxy address is not valid".into()))?));
         }
-        Ok(Http { agent: config.build().into(), down: Mutex::default() })
+        let agent = Agent::with_parts(config.build(), DefaultConnector::default(), Addresses);
+        Ok(Http { agent, down: Mutex::default() })
     }
 
     pub fn post_json(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value> {
@@ -309,6 +340,15 @@ pub fn query<'a>(url: &'a str, name: &str) -> Option<&'a str> {
 mod tests {
     use super::*;
     use crate::testserver::{Resp, TestServer};
+
+    #[test]
+    fn a_phone_tries_ipv4_first_and_keeps_the_rest() {
+        let mut all =
+            ["[2001:db8::1]:443", "192.0.2.1:443", "[2001:db8::2]:443", "192.0.2.2:443"].map(|a| a.parse().unwrap());
+        v4_first(&mut all);
+        let all = all.map(|a: std::net::SocketAddr| a.to_string());
+        assert_eq!(all, ["192.0.2.1:443", "192.0.2.2:443", "[2001:db8::1]:443", "[2001:db8::2]:443"]);
+    }
 
     #[test]
     fn range_fails_over_to_next_server() {
