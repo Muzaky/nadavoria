@@ -443,6 +443,8 @@ impl Cache {
 
     /// Moves a finished file to its name and into the index.
     fn finish(&self, id: &str, f: &Arc<TrackFile>) -> Result<()> {
+        // Or a battery that dies now leaves zeros that count as the song.
+        f.file.sync_all()?;
         let mut index = self.index.lock().unwrap();
         let ours = index.active.get(id).is_some_and(|a| std::ptr::eq(a.file.as_ptr(), Arc::as_ptr(f)));
         if !ours {
