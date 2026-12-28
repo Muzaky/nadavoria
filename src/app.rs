@@ -25,7 +25,7 @@ use crate::{
 pub fn start(paths: Paths) -> Result<()> {
     std::fs::create_dir_all(&paths.data)?;
     log::init(&paths.data.join("nadavoria.log"));
-    update::tidy();
+    update::tidy(&paths.data);
     let settings: Settings = read_json(&paths.settings());
     let (proxy, proxy_note) = usable_proxy(&settings.proxy);
     let http = Arc::new(Http::new(proxy)?);

@@ -1,8 +1,8 @@
 //! Newer versions of the app: asks GitHub for one, and puts it in the place of the running program.
 
-use std::fs;
 #[cfg(windows)]
-use std::{ffi::OsStr, io::Write, os::windows::ffi::OsStrExt, path::Path};
+use std::{ffi::OsStr, io::Write, os::windows::ffi::OsStrExt};
+use std::{fs, path::Path};
 
 use serde::Deserialize;
 #[cfg(windows)]
@@ -95,14 +95,32 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
     all?.try_into().ok()
 }
 
+/// Where a phone keeps the download, in the app's own folder.
+const DOWNLOADED: &str = "update.apk";
+
 #[cfg(not(windows))]
-pub fn install(_http: &Http, _r: &Release, _progress: impl FnMut(f32)) -> Result<()> {
-    Err(Error::Refused("Not on this device yet.".into()))
+/// Downloads `r` and hands it to Android, which asks the user and installs it.
+pub fn install(http: &Http, r: &Release, data: &Path, progress: impl FnMut(f32)) -> Result<()> {
+    hand_over(http, r, data, progress, crate::os::install)
+}
+
+/// The phone's install, apart from the system's part so that it is tested on Windows, too.
+#[cfg(any(not(windows), test))]
+fn hand_over(
+    http: &Http,
+    r: &Release,
+    data: &Path,
+    progress: impl FnMut(f32),
+    system: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let apk = data.join(DOWNLOADED);
+    fs::write(&apk, fetch(http, r, progress)?)?;
+    system(&apk)
 }
 
 #[cfg(windows)]
 /// Downloads `r` and puts it where this program is. It runs from the next start on.
-pub fn install(http: &Http, r: &Release, progress: impl FnMut(f32)) -> Result<()> {
+pub fn install(http: &Http, r: &Release, _data: &Path, progress: impl FnMut(f32)) -> Result<()> {
     let exe = std::env::current_exe()?;
     let program = fetch(http, r, progress)?;
     replace(&exe, &program)?;
@@ -139,7 +157,9 @@ fn replace(exe: &Path, program: &[u8]) -> Result<()> {
 }
 
 /// Removes what the last update left behind.
-pub fn tidy() {
+pub fn tidy(data: &Path) {
+    // Android has read it long before the app starts again.
+    let _ = fs::remove_file(data.join(DOWNLOADED));
     if let Ok(exe) = std::env::current_exe() {
         let _ = fs::remove_file(exe.with_extension("old.exe"));
     }
@@ -242,6 +262,43 @@ mod tests {
         assert!(replace(&exe, b"three").is_err());
         assert_eq!(text("nadavoria.exe"), "two");
         assert!(!d.path().join("nadavoria.new.exe").exists());
+    }
+
+    #[test]
+    fn a_phone_hands_over_only_what_has_the_releases_checksum() {
+        let files = TestServer::start(|_| Resp::new(200, "apk"));
+        let http = Http::new(None).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Release { url: files.base.clone(), size: 3, ..release() };
+        let mut handed = None;
+        hand_over(
+            &http,
+            &r,
+            d.path(),
+            |_| (),
+            |apk| {
+                handed = Some(fs::read_to_string(apk)?);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(handed.as_deref(), Some("apk"));
+        tidy(d.path());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "gone at the next start");
+
+        r.sha256 = "00".into();
+        assert!(hand_over(&http, &r, d.path(), |_| (), |_| panic!("handed over")).is_err());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    fn release() -> Release {
+        Release {
+            version: String::new(),
+            page: String::new(),
+            url: String::new(),
+            size: 0,
+            sha256: sha256(b"apk").unwrap(),
+        }
     }
 
     #[test]

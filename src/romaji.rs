@@ -1,9 +1,12 @@
 //! Japanese lyrics in Latin letters: a dictionary says how the words are read.
 
-use std::{fs, io::Read, path::Path};
-#[cfg(windows)]
-use std::{os::windows::process::CommandExt, process::Command};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Component, Path},
+};
 
+use flate2::read::DeflateDecoder;
 use lindera::{dictionary::load_fs_dictionary, mode::Mode, segmenter::Segmenter};
 
 use crate::{
@@ -16,8 +19,6 @@ use crate::{
 const DICTIONARY: &str = "https://github.com/lindera/lindera/releases/download/v7.4.3/lindera-ipadic-7.4.3.zip";
 const SIZE: u64 = 10_519_913;
 const SHA256: &str = "645f711b3e5f17deae814ffe64acbdb333b730122e5c1782d61d9c20eeccbc30";
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Hepburn. What is small comes after another kana, see `latin`.
 const TABLE: &str = "ア a イ i ウ u エ e オ o カ ka キ ki ク ku ケ ke コ ko サ sa シ shi ス su セ se ソ so \
@@ -46,9 +47,8 @@ fn is_kana(c: char) -> bool {
 }
 
 /// Whether a song is. Chinese lyrics have no kana, but for a の now and then.
-/// Never on a system that cannot unpack the dictionary, so that Romaji is not offered there.
 pub fn is_japanese<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
-    cfg!(windows) && lines.filter(|l| l.chars().any(|c| is_kana(c) && c != 'の')).nth(1).is_some()
+    lines.filter(|l| l.chars().any(|c| is_kana(c) && c != 'の')).nth(1).is_some()
 }
 
 fn is_read(c: char) -> bool {
@@ -191,42 +191,70 @@ fn join(words: &[Word]) -> String {
     out.iter().map(|w| latin(w)).collect::<Vec<_>>().join(" ")
 }
 
-#[cfg(windows)]
+/// The most that is taken, unpacked; the dictionary has about half of it.
+const MOST: u64 = 100 << 20;
+
+/// Unpacks a zip into `to`, file by file, so that no more than the zip itself is in memory. It knows what the
+/// dictionary's has: stored and deflated files, listed at the end. Nothing may lie outside `to`.
+fn unzip(zip: &[u8], to: &Path, most: u64) -> Result<()> {
+    let wrong = || Error::Refused("The dictionary could not be unpacked".into());
+    let bytes = |at: usize, len: usize| at.checked_add(len).and_then(|end| zip.get(at..end)).ok_or_else(wrong);
+    let short = |at| bytes(at, 2).map(|b| usize::from(u16::from_le_bytes([b[0], b[1]])));
+    let long = |at| bytes(at, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    // The end record; a comment may follow it.
+    let mut ends = (0..zip.len().saturating_sub(21)).rev().take(1 << 16);
+    let end = ends.find(|&at| zip[at..].starts_with(b"PK\x05\x06")).ok_or_else(wrong)?;
+    let (mut at, mut total) = (long(end + 16)?, 0);
+    for _ in 0..short(end + 10)? {
+        if bytes(at, 4)? != b"PK\x01\x02" {
+            return Err(wrong());
+        }
+        let (method, packed, size) = (short(at + 10)?, long(at + 20)?, long(at + 24)? as u64);
+        let (length, local) = (short(at + 28)?, long(at + 42)?);
+        let name = std::str::from_utf8(bytes(at + 46, length)?).map_err(|_| wrong())?;
+        at += 46 + length + short(at + 30)? + short(at + 32)?;
+        // Plain names below `to` only: no "..", no root, and no drive or backslash, which Windows would take apart.
+        let plain = Path::new(name).components().all(|c| matches!(c, Component::Normal(_)));
+        total += size;
+        if !plain || name.contains(['\\', ':']) || total > most {
+            return Err(wrong());
+        }
+        let path = to.join(name);
+        if name.ends_with('/') {
+            fs::create_dir_all(path)?;
+            continue;
+        }
+        if bytes(local, 4)? != b"PK\x03\x04" {
+            return Err(wrong());
+        }
+        let data = bytes(local + 30 + short(local + 26)? + short(local + 28)?, packed)?;
+        let from: Box<dyn Read + '_> = match method {
+            0 => Box::new(data),
+            8 => Box::new(DeflateDecoder::new(data)),
+            _ => return Err(wrong()),
+        };
+        fs::create_dir_all(path.parent().ok_or_else(wrong)?)?;
+        let mut file = fs::File::create(path)?;
+        // One more than it says, to see that it has no more.
+        if io::copy(&mut from.take(size + 1), &mut file)? != size {
+            return Err(wrong());
+        }
+        // Else a power cut can leave the folder in its place with empty files.
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
 /// Unpacks the dictionary beside its place and moves it there, so that it is never there in part.
 fn put(zip: &[u8], dir: &Path) -> Result<()> {
-    let (packed, new) = (dir.with_extension("zip"), dir.with_extension("new"));
-    let unpack = || -> Result<()> {
-        let _ = fs::remove_dir_all(&new);
-        fs::create_dir_all(&new)?;
-        fs::write(&packed, zip)?;
-        // Windows' own, whatever else is on the PATH.
-        let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        let tar = Path::new(&windows).join(r"System32\tar.exe");
-        let done =
-            Command::new(tar).arg("-xf").arg(&packed).arg("-C").arg(&new).creation_flags(CREATE_NO_WINDOW).output()?;
-        if !done.status.success() {
-            return Err(Error::Refused("The dictionary could not be unpacked".into()));
-        }
-        let new = new.join("lindera-ipadic");
-        // Else a power cut can leave the folder in its place with empty files.
-        for f in fs::read_dir(&new)? {
-            fs::File::options().write(true).open(f?.path())?.sync_all()?;
-        }
-        Ok(fs::rename(new, dir)?)
-    };
-    let done = unpack();
-    let _ = fs::remove_file(&packed);
+    let new = dir.with_extension("new");
+    let _ = fs::remove_dir_all(&new);
+    let done = unzip(zip, &new, MOST).and_then(|()| Ok(fs::rename(new.join("lindera-ipadic"), dir)?));
     let _ = fs::remove_dir_all(&new);
     done
 }
 
-// Only Windows comes with a program that unpacks it; `is_japanese` says no elsewhere.
-#[cfg(not(windows))]
-fn put(_zip: &[u8], _dir: &Path) -> Result<()> {
-    Err(Error::Refused("Not on this device yet.".into()))
-}
-
-/// Reads Japanese. The dictionary stays on the disk; Windows brings in what is looked up.
+/// Reads Japanese. The dictionary stays on the disk; the system brings in what is looked up.
 pub struct Reader(Segmenter);
 
 impl Reader {
@@ -398,6 +426,75 @@ mod tests {
         assert_eq!(join(&line), "\"ie e\" shizuka da");
         let drank = [w("飲ん", "動詞", "自立", "飲む", "ノン", "ノン"), w("だ", "助動詞", "*", "だ", "ダ", "ダ")];
         assert_eq!(join(&drank), "nonda", "not the だ of 静かだ");
+    }
+
+    /// A zip as far as `unzip` reads it: each file's header and bytes, then the list of them.
+    fn zip(files: &[(&str, u16, &[u8])]) -> Vec<u8> {
+        let (mut out, mut list) = (vec![], vec![]);
+        for &(name, method, data) in files {
+            let mut packed = data.to_vec();
+            if method == 8 {
+                let mut to = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::default());
+                std::io::Write::write_all(&mut to, data).unwrap();
+                packed = to.finish().unwrap();
+            }
+            let at = out.len() as u32;
+            let mut head = [method.to_le_bytes().as_slice(), &[0; 8]].concat();
+            head.extend((packed.len() as u32).to_le_bytes());
+            head.extend((data.len() as u32).to_le_bytes());
+            head.extend((name.len() as u16).to_le_bytes());
+            head.extend([0; 2]);
+            out.extend([b"PK\x03\x04".as_slice(), &[0; 4], &head, name.as_bytes(), &packed].concat());
+            list.extend(
+                [b"PK\x01\x02".as_slice(), &[0; 6], &head, &[0; 10], &at.to_le_bytes(), name.as_bytes()].concat(),
+            );
+        }
+        let (at, size, count) = (out.len() as u32, list.len() as u32, files.len() as u16);
+        out.extend(list);
+        out.extend([b"PK\x05\x06".as_slice(), &[0; 4], &count.to_le_bytes(), &count.to_le_bytes()].concat());
+        out.extend([size.to_le_bytes(), at.to_le_bytes()].concat());
+        out.extend([0; 2]);
+        out
+    }
+
+    #[test]
+    fn the_dictionary_is_unpacked_into_its_place() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("dictionary");
+        let long = "sora ".repeat(1000);
+        let packed = zip(&[
+            ("lindera-ipadic/", 0, b""),
+            ("lindera-ipadic/a", 0, b"stored"),
+            ("lindera-ipadic/b", 8, long.as_bytes()),
+        ]);
+        put(&packed, &dir).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "stored");
+        assert_eq!(fs::read_to_string(dir.join("b")).unwrap(), long);
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "nothing is left beside it");
+    }
+
+    #[test]
+    fn a_zip_that_is_wrong_or_reaches_out_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let to = d.path().join("to");
+        let takes = |zip: &[u8], most| unzip(zip, &to, most).is_ok();
+        assert!(takes(&zip(&[("a", 8, b"four")]), 4));
+        for name in ["../out", "a/../../out", "/out", "\\out", "a\\..\\..\\out", "C:out"] {
+            assert!(!takes(&zip(&[(name, 0, b"x")]), 100), "{name}");
+        }
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "nothing beside the folder");
+        assert!(!takes(&zip(&[("a", 0, b"four"), ("b", 0, b"four")]), 7), "too much in all");
+        assert!(!takes(&zip(&[("a", 12, b"x")]), 100), "another method");
+        let good = zip(&[("a", 8, b"four")]);
+        for said in [3u32, 5] {
+            let mut bad = good.clone();
+            let at = bad.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+            bad[at + 24..at + 28].copy_from_slice(&said.to_le_bytes());
+            assert!(!takes(&bad, 100), "says {said} bytes");
+        }
+        for cut in [0, 10, good.len() / 2, good.len() - 1] {
+            assert!(!takes(&good[..cut], 100), "cut at {cut}");
+        }
     }
 
     #[test]

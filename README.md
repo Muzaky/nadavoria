@@ -315,7 +315,7 @@ Nadavoria has no telemetry. It contacts:
   music. You can switch this off in Settings. It is also asked for the list of themes and their pictures when you open
   Settings, and for a theme when you get one or the one you chose is missing. Unless you have your own yt-dlp, the setup
   and the app get it there too, and look for a newer one every week. The dictionary for Romaji comes from there when
-  you first use it; the lyrics are read on your PC. With a Spotify sign-in, two small public lists that say how its web
+  you first use it; the lyrics are read on your own device. With a Spotify sign-in, two small public lists that say how its web
   player is asked come from there, too; neither request holds anything of yours.
 
 yt-dlp itself contacts YouTube, without your account, and only for tracks that YouTube's player refuses. The services have
@@ -412,6 +412,7 @@ available under the same licence.
 It is built with [Slint](https://slint.dev) (used under GPL-3.0),
 [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0) and [libopus](https://opus-codec.org) (BSD-3-Clause).
 The other libraries have permissive licences such as MIT, Apache-2.0 and BSD. All of their texts are in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt),
+which the installer puts beside the program and the APK carries inside it.
 
 Nadavoria is an unofficial project and is not affiliated with YouTube, Google or Spotify.
