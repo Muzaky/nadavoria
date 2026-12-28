@@ -18,7 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 pub mod api;
 pub mod parse;
 
-use api::Api;
 use crate::{
     browser,
     error::{Error, Result},
@@ -26,6 +25,7 @@ use crate::{
     net::{Http, usable_proxy},
     store::{self, Paths, Settings, read_json, write_json},
 };
+use api::Api;
 
 const SITE: &str = "https://open.spotify.com/";
 const START: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
@@ -120,9 +120,7 @@ fn session_file(data: &Path) -> PathBuf {
 /// The cookie sealed with the Windows data protection of this user, so no other account can use it.
 fn seal(plain: &[u8]) -> Result<Vec<u8>> {
     use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{
-        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
-    };
+    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
     let input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
     let mut out = CRYPT_INTEGER_BLOB::default();
     let opened = unsafe {
@@ -283,10 +281,9 @@ impl Spotify {
         }
         let uri = page_uri(kind, id).ok_or_else(|| Error::Refused("Spotify does not have this page.".into()))?;
         let (op, vars) = match kind {
-            CardKind::Playlist => (
-                "fetchPlaylist",
-                json!({"uri": uri, "offset": from, "limit": 100, "enableWatchFeedEntrypoint": false}),
-            ),
+            CardKind::Playlist => {
+                ("fetchPlaylist", json!({"uri": uri, "offset": from, "limit": 100, "enableWatchFeedEntrypoint": false}))
+            }
             CardKind::Album if from == 0 => ("getAlbum", json!({"uri": uri, "locale": "", "offset": 0, "limit": 50})),
             CardKind::Album => ("queryAlbumTracks", json!({"uri": uri, "locale": "", "offset": from, "limit": 50})),
             CardKind::Artist => ("queryArtistOverview", json!({"uri": uri, "locale": ""})),
@@ -549,8 +546,3 @@ mod tests {
         assert_eq!(asked, ["Playlists", "Albums", "Artists"]);
     }
 }
-
-
-
-
-

@@ -16,7 +16,8 @@ use crate::{
 };
 
 /// What the web player says it is.
-const AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
+const AGENT: &str =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36";
 /// How long the newest TOTP secret is kept before the list is asked for again.
 const NUANCE_FOR: Duration = Duration::from_secs(6 * 3600);
 /// How long the newest query hashes are kept before the list is asked for again.
@@ -40,7 +41,9 @@ impl Default for Endpoints {
             server_time: "https://open.spotify.com/api/server-time".into(),
             token: "https://open.spotify.com/api/token".into(),
             gql: "https://api-partner.spotify.com/pathfinder/v2/query".into(),
-            nuances: "https://gist.githubusercontent.com/sonic-liberation/22ed9c6ba463899e933427f7de1f0eef/raw/nuances.json".into(),
+            nuances:
+                "https://gist.githubusercontent.com/sonic-liberation/22ed9c6ba463899e933427f7de1f0eef/raw/nuances.json"
+                    .into(),
             hashes: "https://francescograzioso.github.io/Meld/spotify-gql-hashes.json".into(),
         }
     }
@@ -77,11 +80,7 @@ const BAKED: &[(&str, &str, &str)] = &[
         "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf",
         "8964e8eafb21aa992a7d951d256d83285c04be2105d209262901de70cb97584a",
     ),
-    (
-        "fetchLibraryTracks",
-        "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240",
-        "",
-    ),
+    ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240", ""),
     (
         "queryArtistOverview",
         "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7",
@@ -92,11 +91,7 @@ const BAKED: &[(&str, &str, &str)] = &[
         "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f",
         "11c9cad9cb24c4f9e25ef9456f68621cfd6006a90f679e729c1d2f2fd70dfe16",
     ),
-    (
-        "queryAlbumTracks",
-        "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f",
-        "",
-    ),
+    ("queryAlbumTracks", "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f", ""),
     (
         "home",
         "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1",
@@ -111,10 +106,8 @@ const BAKED: &[(&str, &str, &str)] = &[
 
 /// The TOTP secret and its version as they were when this was written; the list on GitHub is asked
 /// for first, and this is what the token call uses if it cannot be reached.
-const BAKED_SECRET: (&str, u32) = (
-    "GM3TMMJTGYZTQNZVGM4DINJZHA4TGOBYGMZTCMRTGEYDSMJRHE4TEOBUG4YTCMRUGQ4DQOJUGQYTAMRRGA2TCMJSHE3TCMBY",
-    61,
-);
+const BAKED_SECRET: (&str, u32) =
+    ("GM3TMMJTGYZTQNZVGM4DINJZHA4TGOBYGMZTCMRTGEYDSMJRHE4TEOBUG4YTCMRUGQ4DQOJUGQYTAMRRGA2TCMJSHE3TCMBY", 61);
 
 #[derive(Clone)]
 struct Hash {
@@ -230,9 +223,7 @@ impl Api {
         if access.is_empty() || (anonymous && cookie.is_some()) {
             return Err(Error::NoSpotify);
         }
-        let until_ms = answer["accessTokenExpirationTimestampMs"]
-            .as_i64()
-            .unwrap_or_else(|| now_ms() + 30 * 60_000);
+        let until_ms = answer["accessTokenExpirationTimestampMs"].as_i64().unwrap_or_else(|| now_ms() + 30 * 60_000);
         *self.token.lock().unwrap() = Some(CachedToken { access: access.clone(), until_ms });
         Ok(access)
     }
@@ -363,11 +354,9 @@ impl Api {
                 ("User-Agent", AGENT.to_string()),
                 ("Accept", "application/json".to_string()),
             ];
-            let (status, retry_after, bytes) =
-                self.http.post_raw(&self.endpoints.gql, &headers, &body, MAX_ANSWER)?;
+            let (status, retry_after, bytes) = self.http.post_raw(&self.endpoints.gql, &headers, &body, MAX_ANSWER)?;
             if status == 200 {
-                let answer: Value =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::Parse("Spotify's answer"))?;
+                let answer: Value = serde_json::from_slice(&bytes).map_err(|_| Error::Parse("Spotify's answer"))?;
                 if let Some(msg) = answer.pointer("/errors/0/message").and_then(Value::as_str) {
                     let lower = msg.to_lowercase();
                     if lower.contains("persistedquerynotfound") || lower.contains("persisted query") {
@@ -616,8 +605,14 @@ mod tests {
         assert_eq!(api.gql("home", json!({"facet": ""})).unwrap(), json!({"home": {"ok": true}}));
         let gql = s.requests("/pathfinder");
         assert_eq!(gql.len(), 4, "401, then the baked hash, its previous, and the list's");
-        let hash_of =
-            |i: usize| gql[i].json().pointer("/extensions/persistedQuery/sha256Hash").and_then(Value::as_str).unwrap_or("").to_string();
+        let hash_of = |i: usize| {
+            gql[i]
+                .json()
+                .pointer("/extensions/persistedQuery/sha256Hash")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string()
+        };
         assert!(hash_of(0).starts_with("5fb7da") && hash_of(0) == hash_of(1), "{:?}", hash_of(0));
         assert!(hash_of(2).starts_with("76243c"));
         assert_eq!(hash_of(3), "NEW");
@@ -631,6 +626,3 @@ mod tests {
         assert!(!api.has_cookie());
     }
 }
-
-
-

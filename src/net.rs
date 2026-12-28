@@ -133,11 +133,8 @@ impl Http {
             .send(body.to_string())
             .map_err(Error::net)?;
         let status = res.status().as_u16();
-        let retry = res
-            .headers()
-            .get("retry-after")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.trim().parse::<u64>().ok());
+        let retry =
+            res.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse::<u64>().ok());
         let bytes = res.body_mut().with_config().limit(max).read_to_vec().map_err(Error::net)?;
         Ok((status, retry, bytes))
     }

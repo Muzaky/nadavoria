@@ -176,11 +176,7 @@ fn japanese_is_read() {
 /// Spotify's own web player, asked without a browser. Signed out, its home sections still arrive.
 #[test]
 fn spotify_answers_without_a_browser() {
-    use nadavoria::spotify::{
-        Library,
-        api::Api,
-        parse,
-    };
+    use nadavoria::spotify::{Library, api::Api, parse};
     use serde_json::{Value, json};
     if live().is_none() {
         return;
@@ -206,10 +202,7 @@ fn spotify_answers_without_a_browser() {
             CardKind::Playlist,
             id,
             from,
-            &gql(
-                "fetchPlaylist",
-                json!({"uri": id, "offset": from, "limit": 100, "enableWatchFeedEntrypoint": false}),
-            ),
+            &gql("fetchPlaylist", json!({"uri": id, "offset": from, "limit": 100, "enableWatchFeedEntrypoint": false})),
         )
     };
     let first = playlist(0).unwrap();
@@ -239,13 +232,8 @@ fn spotify_answers_without_a_browser() {
     assert_eq!(more.tracks.len(), p.tracks.len() - at as usize);
     assert_ne!(more.tracks[0].title, p.tracks[0].title);
     let artist = "spotify:artist:06HL4z0CvFAxyc27GXpf02";
-    let p = parse::page(
-        CardKind::Artist,
-        artist,
-        0,
-        &gql("queryArtistOverview", json!({"uri": artist, "locale": ""})),
-    )
-    .unwrap();
+    let p = parse::page(CardKind::Artist, artist, 0, &gql("queryArtistOverview", json!({"uri": artist, "locale": ""})))
+        .unwrap();
     assert!(p.tracks.len() >= 5 && p.shelves.len() >= 2);
     assert_eq!(parse::library(&Value::Null, &mut Library::default()), (0, 0));
     let catalog = Catalog::new(live().unwrap(), Arc::new(SignedOut));
