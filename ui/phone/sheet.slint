@@ -1,0 +1,46 @@
+// Every sign at 24 and 48 px, on dark and on light, to look at. Not part of the app.
+import { Glyph, Sign } from "icons.slint";
+
+component Tile inherits Rectangle {
+    in property <Sign> sign;
+    in property <string> name;
+    in property <color> ink;
+    width: 100px;
+    height: 76px;
+    Glyph { x: 10px; y: 16px; sign: root.sign; ink: root.ink; }
+    Glyph { x: 44px; y: 4px; size: 48px; sign: root.sign; ink: root.ink; }
+    Text { y: 58px; width: 100%; text: root.name; color: root.ink; font-size: 12px; horizontal-alignment: center; }
+}
+
+export component Sheet inherits Window {
+    width: 600px;
+    height: 912px;
+
+    property <[{ sign: Sign, name: string }]> signs: [
+        { sign: Sign.home, name: "home" }, { sign: Sign.search, name: "search" }, { sign: Sign.library, name: "library" },
+        { sign: Sign.settings, name: "settings" }, { sign: Sign.play, name: "play" }, { sign: Sign.pause, name: "pause" },
+        { sign: Sign.next, name: "next" }, { sign: Sign.previous, name: "previous" }, { sign: Sign.shuffle, name: "shuffle" },
+        { sign: Sign.repeat, name: "repeat" }, { sign: Sign.repeat-one, name: "repeat-one" }, { sign: Sign.heart, name: "heart" },
+        { sign: Sign.heart-full, name: "heart-full" }, { sign: Sign.add, name: "add" }, { sign: Sign.more, name: "more" },
+        { sign: Sign.close, name: "close" }, { sign: Sign.back, name: "back" }, { sign: Sign.down, name: "down" },
+        { sign: Sign.up, name: "up" }, { sign: Sign.moon, name: "moon" }, { sign: Sign.lyrics, name: "lyrics" },
+        { sign: Sign.queue, name: "queue" }, { sign: Sign.download, name: "download" }, { sign: Sign.downloaded, name: "downloaded" },
+        { sign: Sign.offline, name: "offline" }, { sign: Sign.trash, name: "trash" }, { sign: Sign.artist, name: "artist" },
+        { sign: Sign.album, name: "album" }, { sign: Sign.radio, name: "radio" }, { sign: Sign.play-next, name: "play-next" },
+        { sign: Sign.retry, name: "retry" }, { sign: Sign.check, name: "check" }, { sign: Sign.swap, name: "swap" },
+        { sign: Sign.cloud, name: "cloud" }, { sign: Sign.volume, name: "volume" }, { sign: Sign.playlist-add, name: "playlist-add" },
+    ];
+
+    for half in [0, 1]: Rectangle {
+        y: half * 456px;
+        height: 456px;
+        background: half == 0 ? #221430 : #f8f0f5;
+        for s[i] in root.signs: Tile {
+            x: mod(i, 6) * 100px;
+            y: floor(i / 6) * 76px;
+            sign: s.sign;
+            name: s.name;
+            ink: half == 0 ? #f8f0f5 : #2b1a35;
+        }
+    }
+}
