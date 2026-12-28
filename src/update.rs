@@ -1,8 +1,10 @@
 //! Newer versions of the app: asks GitHub for one, and puts it in the place of the running program.
 
+#[cfg(windows)]
 use std::{ffi::OsStr, fs, io::Write, os::windows::ffi::OsStrExt, path::Path};
 
 use serde::Deserialize;
+#[cfg(windows)]
 use windows::{
     Win32::{
         Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash},
@@ -13,14 +15,14 @@ use windows::{
 
 use crate::{
     error::{Error, Result},
-    log,
     net::{DAMAGED, Http},
 };
 
 /// By the repository's number: after a change of name, somebody else could take the old one.
 const LATEST: &str = "https://api.github.com/repositories/1510112410/releases/latest";
 pub(crate) const FILES: &str = "https://github.com/";
-const PROGRAM: &str = "nadavoria.exe";
+const PROGRAM: &str = if cfg!(windows) { "nadavoria.exe" } else { "nadavoria.apk" };
+#[cfg(windows)]
 /// Where installer/nadavoria.iss has Windows list the app.
 const LISTED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7C53-3F0B-4C8E-9C1C-6C1B8B0C6B1A}_is1";
 
@@ -92,6 +94,12 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
     all?.try_into().ok()
 }
 
+#[cfg(not(windows))]
+pub fn install(_http: &Http, _r: &Release, _progress: impl FnMut(f32)) -> Result<()> {
+    Err(Error::Refused("Not on this device yet.".into()))
+}
+
+#[cfg(windows)]
 /// Downloads `r` and puts it where this program is. It runs from the next start on.
 pub fn install(http: &Http, r: &Release, progress: impl FnMut(f32)) -> Result<()> {
     let exe = std::env::current_exe()?;
@@ -109,6 +117,7 @@ pub(crate) fn fetch(http: &Http, r: &Release, progress: impl FnMut(f32)) -> Resu
     Ok(program)
 }
 
+#[cfg(windows)]
 /// Windows lets a running program be renamed, though not overwritten.
 fn replace(exe: &Path, program: &[u8]) -> Result<()> {
     let (new, old) = (exe.with_extension("new.exe"), exe.with_extension("old.exe"));
@@ -135,6 +144,13 @@ pub fn tidy() {
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) fn sha256(bytes: &[u8]) -> Result<String> {
+    let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
+    Ok(hash.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(windows)]
 pub(crate) fn sha256(bytes: &[u8]) -> Result<String> {
     let mut hash = [0; 32];
     let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) };
@@ -142,6 +158,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> Result<String> {
     Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(windows)]
 /// Tells Windows' list of installed apps the version, if this is the copy that was installed.
 fn list(exe: &Path, version: &str) {
     let key = HSTRING::from(LISTED);
@@ -161,7 +178,7 @@ fn list(exe: &Path, version: &str) {
         let set =
             unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(text.as_ptr().cast()), bytes) };
         if set.is_err() {
-            log::line(&format!("the list of apps keeps the old version: {set:?}"));
+            crate::log::line(&format!("the list of apps keeps the old version: {set:?}"));
         }
     }
 }

@@ -1,11 +1,20 @@
 //! The window: shows what `views` holds, and hands what the user does to player and catalog.
 //! It runs on the main thread; whatever waits runs on a worker and comes back with `later`.
 
+#[cfg(not(phone))]
+#[path = "desk.rs"]
+mod outside;
+#[cfg(phone)]
+#[path = "phone.rs"]
+mod outside;
+
 pub mod images;
 mod marks;
 mod mine;
+pub mod offline;
 pub(crate) mod pixel;
 pub mod scene;
+#[cfg(windows)]
 pub mod shell;
 mod theirs;
 pub mod views;
@@ -21,15 +30,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use slint::{CloseRequestResponse, ComponentHandle, Global, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Global, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::{
-    AppWindow, Backend, CardData, Do, Floating, Have, Nav, Now, Offer, Page, Phase, Prefs, Row, RowKind, Saved, Spot,
-    Stage, Theme as Look, Tile, Tray, TrayMenu, Update, Who, WordLine, Words,
+    AppWindow, Backend, CardData, Do, Have, Nav, Now, Offer, Page, Phase, Prefs, Row, RowKind, Saved, Spot, Stage,
+    Theme as Look, Tile, Update, Who, WordLine, Words,
     account::{Account, Profile},
     cache::Cache,
     catalog::{Catalog, LibraryList},
-    discord::Discord,
     error::{Error, Result},
     formats::Quality,
     innertube::InnerTube,
@@ -38,21 +46,22 @@ use crate::{
     matching::Matcher,
     model::{CardKind, Filter, Item, Track},
     net::Http,
+    os::{self, Site},
     pack::{self, Art},
     player::{Player, Snapshot},
     queue::Repeat,
     resolver::Resolver,
     romaji::{self, Reader},
-    shop, signin,
+    shop,
     spotify::{self, Spotify, is_theirs},
-    store::{Paths, Settings, Shows, usable_folder, write_json},
+    store::{Paths, Settings, Shows, write_json},
     theme::{self, Theme},
     tone::{self, Tone},
     update,
 };
 use images::Images;
 use mine::Likes;
-use shell::{Action, Media};
+use outside::Outside;
 use views::{
     Block, Items, Join, Layout, Loaded, Place, RowRef, SPOTIFYS, Sizes, State, Strip, THEIRS, Views, blocks,
     format_size, format_time, library_sections, section,
@@ -90,11 +99,6 @@ const PACE: Duration = Duration::from_millis(66);
 const HURRY: Duration = Duration::from_millis(50);
 /// The player tells its position 4 times a second; in between it is worked out, but not for longer.
 const TRUST_S: f64 = 0.5;
-
-/// The size of the cover that gives the floating window its colour.
-const FLOAT_COVER: u32 = 64;
-/// `min-width` and `min-height` in `ui/floating.slint`.
-const FLOAT_LEAST: (f32, f32) = (320.0, 56.0);
 
 const NO_LIST: &str = "The themes could not be listed. Check your connection.";
 
@@ -218,20 +222,10 @@ type MistOf = (String, (u32, u32), Theme);
 struct Ui {
     app: Arc<App>,
     window: AppWindow,
-    /// Without it the window cannot hide.
-    tray: Option<Tray>,
-    /// The tray's menu while it is open.
-    menu: RefCell<Option<TrayMenu>>,
-    menu_watch: Timer,
-    /// The small window with the lyrics, while it is open.
-    floating: RefCell<Option<Floating>>,
-    float_soon: Timer,
-    held: Cell<Option<shell::Held>>,
-    float_art: Still,
+    /// What only a desktop, or only a phone, has around it.
+    #[cfg_attr(phone, allow(dead_code))]
+    outside: Outside,
     hidden: Cell<bool>,
-    media: RefCell<Option<Media>>,
-    /// `None` while the settings have it off.
-    discord: RefCell<Option<Discord>>,
     /// Where the row lies that has the keyboard.
     focused: Cell<Option<f32>>,
     views: RefCell<Views>,
@@ -287,8 +281,6 @@ struct Ui {
     bar: RefCell<((u32, u32, i32), slint::Image)>,
     /// Moves a drawn scene on while something plays.
     pace: Timer,
-    /// Until the window has painted and may be seen.
-    reveal: Timer,
     save: Timer,
     /// A newer version of the app.
     release: RefCell<Option<update::Release>>,
@@ -401,8 +393,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
     let themes = app.paths.themes();
     let _ = std::thread::Builder::new().name("themes".into()).spawn(move || pack::installed(&themes));
     let window = AppWindow::new().map_err(broken)?;
-    window.set_app_icon(shell::icon());
-    let tray = Tray::new().inspect_err(|e| log::line(&format!("no tray: {e}"))).ok();
+    let outside = Outside::new(&app);
     let images = Images::new(app.http.clone(), |key, pixels| {
         later(move |ui| {
             ui.images.borrow_mut().arrived(key, pixels);
@@ -419,20 +410,11 @@ pub fn run(app: Arc<App>) -> Result<()> {
     let offers = Rc::new(VecModel::default());
     Prefs::get(&window).set_offers(ModelRc::from(offers.clone()));
     let first = app.player.saved();
-    let discord = app.settings.lock().unwrap().discord.then(Discord::start);
     let ui = Rc::new(Ui {
         app,
         window,
-        tray,
-        menu: RefCell::default(),
-        menu_watch: Timer::default(),
-        floating: RefCell::default(),
-        float_soon: Timer::default(),
-        held: Cell::default(),
-        float_art: Still::default(),
+        outside,
         hidden: Cell::new(false),
-        media: RefCell::default(),
-        discord: RefCell::new(discord),
         focused: Cell::new(None),
         views: RefCell::default(),
         layout: RefCell::default(),
@@ -471,7 +453,6 @@ pub fn run(app: Arc<App>) -> Result<()> {
         making: Cell::default(),
         bar: RefCell::default(),
         pace: Timer::default(),
-        reveal: Timer::default(),
         save: Timer::default(),
         release: RefCell::default(),
         look_again: Timer::default(),
@@ -497,12 +478,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         later(|ui| ui.look_for_update(false));
     });
     // The window gets its handle once the loop runs, and is hidden until then.
-    later(|ui| {
-        ui.show();
-        if ui.tray.is_some() && !shell::on_tray_menu(|| later(|ui| ui.open_menu())) {
-            log::line("the tray keeps Windows' own menu");
-        }
-    });
+    later(|ui| ui.start_outside());
     let r = slint::run_event_loop_until_quit().map_err(broken);
     let _ = ui.window.hide();
     UI.set(None);
@@ -556,23 +532,6 @@ fn strip_cards(s: &Strip, columns: usize) -> impl Iterator<Item = CardData> {
     })
 }
 
-/// What the entries of the tray's menu do, in ours and in Windows' own.
-macro_rules! answer {
-    ($ui:expr, $menu:expr) => {
-        let me = Rc::downgrade($ui);
-        $menu.on_show_window(move || me.upgrade().into_iter().for_each(|ui| ui.show()));
-        let me = Rc::downgrade($ui);
-        $menu.on_float(move || me.upgrade().into_iter().for_each(|ui| ui.float()));
-        $menu.on_quit(|| drop(slint::quit_event_loop()));
-        let p = $ui.app.player.clone();
-        $menu.on_toggle(move || p.toggle());
-        let p = $ui.app.player.clone();
-        $menu.on_previous(move || p.previous());
-        let p = $ui.app.player.clone();
-        $menu.on_next(move || p.next());
-    };
-}
-
 /// Shows these rows of the themes that can be had. What stays as it is keeps the keyboard.
 fn put_rows(shown: &VecModel<Offer>, rows: Vec<Offer>) {
     (rows.len()..shown.row_count()).rev().for_each(|i| drop(shown.remove(i)));
@@ -602,7 +561,7 @@ fn put_shape(l: &Look, t: &Theme, stage: &Stage) {
     l.set_sidebar_width(t.sidebar_width);
     l.set_motion(t.motion);
     l.set_lyrics_blur(t.lyrics_blur);
-    l.set_still(t.motion == 0.0 || shell::still());
+    l.set_still(t.motion == 0.0 || outside::still());
 }
 
 fn put_colors(l: &Look, t: &Theme) {
@@ -642,7 +601,9 @@ impl Ui {
             Nav::Settings => Place::Settings,
             Nav::Home | Nav::Page | Nav::Section => Place::Home,
         }));
-        on!(on_back, |ui| ui.back());
+        on!(on_back, |ui| if !ui.back_outside() {
+            ui.back()
+        });
         on!(on_search, |ui, q| ui.search(&q));
         on!(on_filter, |ui, i| {
             let filter = Filter::ALL[(i as usize).min(Filter::ALL.len() - 1)];
@@ -756,10 +717,9 @@ impl Ui {
             ui.panel_art.size.set((w, h, radius));
             ui.paint_panel();
         });
-        on!(on_float, |ui| ui.float());
         on!(on_open_credit, |ui, page| {
             if page.starts_with(lyrics::UNISON) {
-                ui.start("explorer.exe", Ok(page.as_str().into()));
+                ui.open_page(&page);
             }
         });
         on!(on_shift_lyrics, |ui, by| ui.shift_lyrics((by * 1000.0).round() as i32));
@@ -783,7 +743,7 @@ impl Ui {
         on!(on_dismiss, |ui| ui.app.player.dismiss());
         on!(on_sign_in, |ui| {
             let data = ui.app.paths.data.clone();
-            ui.account(move |a| a.sign_in(&signin::ask(&data)?).map(drop))
+            ui.account(move |a| a.sign_in(&os::sign_in(Site::YouTube, &data)?).map(drop))
         });
         on!(on_sign_in_with, |ui, pasted| ui.account(move |a| a.sign_in(&pasted).map(drop)));
         on!(on_switch_account, |ui, i| ui.account(move |a| a.switch(i as u32).map(drop)));
@@ -812,7 +772,7 @@ impl Ui {
             if on {
                 *keys = who;
             // Behind another window it only waits for them.
-            } else if *keys == who && shell::in_front(ui.window.window()) {
+            } else if *keys == who && outside::in_front(ui.window.window()) {
                 *keys = SharedString::new();
             }
         });
@@ -826,11 +786,6 @@ impl Ui {
             ui.change(|s| s.endless = on);
             ui.app.player.snapshot().last.then(|| ui.show_player());
         });
-        on!(on_set_discord, |ui, on| {
-            ui.change(|s| s.discord = on);
-            ui.discord.replace(on.then(Discord::start));
-            ui.show_outside(&ui.app.player.snapshot());
-        });
         on!(on_set_look_for_updates, |ui, on| {
             ui.change(|s| s.look_for_updates = on);
             if on {
@@ -842,7 +797,7 @@ impl Ui {
         on!(on_update_later, |ui| Update::get(&ui.window).set_offered(false));
         on!(on_update_page, |ui| {
             if let Some(r) = &*ui.release.borrow() {
-                ui.start("explorer.exe", Ok(r.page.as_str().into()));
+                ui.open_page(&r.page);
             }
         });
         on!(on_set_limit, |ui, mb| {
@@ -853,17 +808,6 @@ impl Ui {
             });
         });
         on!(on_clear_cache, |ui| ui.tidy(|c| c.clear()));
-        on!(on_choose_folder, |ui| {
-            let owner = shell::hwnd(ui.window.window()).map_or(0, |h| h as usize);
-            spawn(
-                move || shell::choose_folder(owner),
-                |ui, folder| match folder.map(|f| usable_folder(&f.to_string_lossy())) {
-                    Some(Ok(f)) => ui.keep_songs_in(f),
-                    Some(Err(e)) => ui.app.player.say(&e.to_string()),
-                    None => {}
-                },
-            );
-        });
         on!(on_usual_folder, |ui| ui.keep_songs_in(None));
         on!(on_restart, |ui| ui.restart());
         on!(on_set_proxy, |ui, typed| {
@@ -878,18 +822,7 @@ impl Ui {
             p.set_proxy_note(note.into());
         });
         on!(on_row_focused, |ui, y| ui.focused.set((y >= 0.0).then_some(y)));
-        if let Some(t) = &self.tray {
-            t.set_picture(shell::icon());
-            answer!(self, t);
-        }
-        let me = Rc::downgrade(self);
-        self.window.window().on_close_requested(move || {
-            match me.upgrade() {
-                Some(ui) if ui.tray.is_some() && ui.app.settings.lock().unwrap().close_to_tray => ui.hidden.set(true),
-                _ => drop(slint::quit_event_loop()),
-            }
-            CloseRequestResponse::HideWindow
-        });
+        self.connect_outside();
         b.on_time(|s| format_time(s as f64).into());
         let me = Rc::downgrade(self);
         b.on_mark(move |spotify, side| {
@@ -908,33 +841,12 @@ impl Ui {
         });
     }
 
-    fn show(self: &Rc<Self>) {
-        self.hidden.set(false);
-        let window = self.window.window();
-        shell::cloak(window, !window.is_visible());
-        if let Err(e) = self.window.show() {
-            log::line(&format!("window not shown: {e}"));
-        }
-        self.show_player();
-        self.recolor(true);
-        let (me, began) = (Rc::downgrade(self), Instant::now());
-        self.reveal.start(TimerMode::Repeated, Duration::from_millis(5), move || {
-            let Some(ui) = me.upgrade() else { return };
-            let window = ui.window.window();
-            // Whatever happens, it does not stay away.
-            if shell::painted(window) || began.elapsed() > Duration::from_millis(500) {
-                ui.reveal.stop();
-                shell::cloak(window, false);
-                shell::raise(window);
-            }
-        });
-    }
-
     /// Puts on the theme that the settings name, from its file.
     fn dress(self: &Rc<Self>) {
         let name = self.app.settings.lock().unwrap().theme.clone();
         let folder = self.app.paths.themes();
         let (own, mut notes) = theme::load(&folder, &name);
+        let own = outside::fit(own);
         let art = (own.pixel_art || own.drawn().is_some()).then(|| pack::art(&folder, &own.scene));
         // A missing one is in the notes already.
         if let Some(Err(e)) = &art
@@ -967,9 +879,7 @@ impl Ui {
         look.set_panel_art(slint::Image::default());
         let stage = self.dress.borrow().stage.clone();
         put_shape(&Look::get(&self.window), &own, &stage);
-        if let Some(f) = &*self.floating.borrow() {
-            put_shape(&f.global::<Look>(), &own, &stage);
-        }
+        self.dress_outside(&own, &stage);
         self.mist();
         Prefs::get(&self.window).set_theme_note(notes.join("\n").into());
         self.recolor(true);
@@ -1018,7 +928,10 @@ impl Ui {
         let app = self.app.clone();
         spawn(
             move || {
-                let found = shop::offers(&app.http);
+                let mut found = shop::offers(&app.http);
+                if let Ok(all) = &mut found {
+                    outside::offerable(all);
+                }
                 let rows = views::offers(&app.paths.themes(), found.as_deref().unwrap_or_default());
                 (found, rows)
             },
@@ -1191,6 +1104,12 @@ impl Ui {
         self.start("notepad.exe", Ok(theme::file(&self.app.paths.themes(), &name)));
     }
 
+    fn open_page(&self, page: &str) {
+        if let Err(e) = os::open(page) {
+            self.app.player.say(&format!("The page did not open: {e}"));
+        }
+    }
+
     fn start(&self, program: &str, with: std::io::Result<std::path::PathBuf>) {
         if let Err(e) = with.and_then(|w| std::process::Command::new(program).arg(w).spawn()) {
             self.app.player.say(&format!("{program} did not start: {e}"));
@@ -1239,10 +1158,7 @@ impl Ui {
         d.shown = tone::between(&d.from, &d.to, way);
         let t = &d.shown;
         put_colors(&Look::get(&self.window), t);
-        if let Some(f) = &*self.floating.borrow() {
-            put_colors(&f.global::<Look>(), t);
-        }
-        shell::title_bar(self.window.window(), t.background, t.text);
+        self.color_outside(t);
         if let Some(mut p) = self.passing.take() {
             if let Some(now) = p.step(way) {
                 self.show_ground(now);
@@ -1924,13 +1840,6 @@ impl Ui {
         if library { self.load_library() } else { self.show_rows(true) }
     }
 
-    fn restart(&self) {
-        match shell::start_again() {
-            Ok(()) => drop(slint::quit_event_loop()),
-            Err(e) => self.app.player.say(&format!("Nadavoria did not start again: {e}")),
-        }
-    }
-
     /// Asks for a newer version, and offers one once. Without `asked`, trouble goes to the log only.
     fn look_for_update(self: &Rc<Self>, asked: bool) {
         let u = Update::get(&self.window);
@@ -2040,8 +1949,9 @@ impl Ui {
         p.set_own_theme(theme::is_file(&folder, &s.theme) && !theme::missing(&s.theme, &folder));
         let looks: Vec<_> = std::iter::once(String::new())
             .chain(theme::names(&folder))
-            .map(|name| {
-                let t = theme::load(&folder, &name).0;
+            .map(|name| (theme::load(&folder, &name).0, name))
+            .filter(|(t, _)| outside::offers(&folder, t))
+            .map(|(t, name)| {
                 let c = |[r, g, b, a]: theme::Rgba| slint::Color::from_argb_u8(a, r, g, b);
                 crate::Look {
                     shown: if name.is_empty() { theme::BUILT_IN.into() } else { name.as_str().into() },
@@ -2302,9 +2212,7 @@ impl Ui {
         w.set_passed(rests.map_or(0.0, |i| lyrics::passed(&parts, i, at, length)));
         let i = i.map_or(-1, |i| i as i32);
         w.set_active(i);
-        if let Some(f) = &*self.floating.borrow() {
-            f.set_active(i);
-        }
+        self.float_active(i);
     }
 
     /// Keeps the lyrics moving between two reports of the player, as long as there is a point.
@@ -2516,26 +2424,6 @@ impl Ui {
         if self.tiles.row_count() == 1 { self.tiles.set_row_data(0, tile) } else { self.tiles.set_vec(vec![tile]) }
     }
 
-    /// Paints what lies behind the floating lyrics.
-    fn paint_float(self: &Rc<Self>) {
-        let Some(scale) = self.floating.borrow().as_ref().map(|f| f.window().scale_factor()) else { return };
-        let (scene, color) = {
-            let d = self.dress.borrow();
-            (d.scene.clone(), d.to.background)
-        };
-        self.paint_still(
-            |ui| &ui.float_art,
-            (scale, color),
-            move |v, _| scene.map(|s| s.float(v.width, v.height, scale, color)),
-            |ui, art| {
-                if let Some(f) = &*ui.floating.borrow() {
-                    f.global::<Look>().set_float_art(art.map(slint::Image::from_rgb8).unwrap_or_default());
-                }
-            },
-            Self::paint_float,
-        );
-    }
-
     /// Paints the player's ornament in a light theme. Heavy ones have theirs from `Backend.panel`.
     fn paint_panel(self: &Rc<Self>) {
         let Some(scene) = self.dress.borrow().scene.clone().filter(|s| s.light()) else { return };
@@ -2619,7 +2507,7 @@ impl Ui {
             self.save_in(Duration::from_secs(10));
         }
         // What floats takes its words from the window, and its colours.
-        if self.hidden.get() && self.floating.borrow().is_none() {
+        if self.hidden.get() && !self.words_elsewhere() {
             return;
         }
         let n = Now::get(&self.window);
@@ -2648,16 +2536,7 @@ impl Ui {
         n.set_spotify(!t.spotify.is_empty());
         n.set_thumb(t.thumb.as_str().into());
         self.show_heart(&t.video_id);
-        if let Some(f) = &*self.floating.borrow() {
-            f.set_any(!t.video_id.is_empty());
-            f.set_name(t.title.as_str().into());
-            f.set_artist(t.artist.as_str().into());
-            f.set_playing(s.playing);
-            f.set_position(s.position_s as f32);
-            f.set_duration(s.duration_s as f32);
-            // A hidden window asks for no cover, and without one there is no colour.
-            self.images.borrow_mut().get(&t.thumb, FLOAT_COVER);
-        }
+        self.float_player(&s, &t);
         self.recolor(false);
 
         if self.queue_version.replace(s.queue_version) != s.queue_version {
@@ -2673,218 +2552,10 @@ impl Ui {
         self.keep_beat(&s);
     }
 
-    /// Opens the tray's menu beside the pointer. It closes with a choice, Esc, or a click elsewhere.
-    fn open_menu(self: &Rc<Self>) {
-        self.close_menu();
-        let m = match TrayMenu::new() {
-            Ok(m) => m,
-            Err(e) => return log::line(&format!("no tray menu: {e}")),
-        };
-        {
-            let d = self.dress.borrow();
-            put_shape(&m.global::<Look>(), &d.own, &d.stage);
-            put_colors(&m.global::<Look>(), &d.shown);
-        }
-        m.set_playing(self.app.player.snapshot().playing);
-        answer!(self, m);
-        let me = Rc::downgrade(self);
-        m.on_shut(move || me.upgrade().into_iter().for_each(|ui| ui.close_menu()));
-        let at = shell::pointer();
-        // On the right screen from the start, whose scale it takes.
-        m.window().set_position(slint::PhysicalPosition::new(at.0, at.1));
-        shell::cloak(m.window(), true);
-        if let Err(e) = m.show() {
-            return log::line(&format!("no tray menu: {e}"));
-        }
-        shell::cloak(m.window(), true);
-        *self.menu.borrow_mut() = Some(m);
-        let (me, mut open, mut had_keys) = (Rc::downgrade(self), false, false);
-        self.menu_watch.start(TimerMode::Repeated, Duration::from_millis(15), move || {
-            let Some(ui) = me.upgrade() else { return };
-            let shut = {
-                let menu = ui.menu.borrow();
-                let Some(w) = menu.as_ref().map(|m| m.window()) else { return };
-                if !open && shell::painted(w) {
-                    shell::place_menu(w, at);
-                    shell::cloak(w, false);
-                    shell::raise(w);
-                    open = true;
-                    false
-                } else {
-                    let front = shell::in_front(w);
-                    had_keys |= front;
-                    // Windows may keep the keyboard elsewhere: then only a click tells.
-                    open && !front && (had_keys || shell::clicked_beside(w))
-                }
-            };
-            if shut {
-                ui.close_menu();
-            }
-        });
-    }
-
-    fn close_menu(&self) {
-        self.menu_watch.stop();
-        if let Some(m) = self.menu.take() {
-            let _ = m.hide();
-            // It may be the one that asks.
-            let _ = slint::spawn_local(async move { drop(m) });
-        }
-    }
-
     /// Whether lyrics are in sight.
     fn wants_words(&self) -> bool {
         let page = !self.hidden.get() && self.views.borrow().now().place == Place::NowPlaying;
-        page || self.floating.borrow().is_some()
-    }
-
-    /// Opens the small window with the lyrics, or closes it.
-    fn float(self: &Rc<Self>) {
-        if self.floating.borrow().is_some() {
-            return self.close_float();
-        }
-        let f = match Floating::new() {
-            Ok(f) => f,
-            Err(e) => return self.app.player.say(&format!("The floating lyrics did not open: {e}")),
-        };
-        {
-            let d = self.dress.borrow();
-            put_shape(&f.global::<Look>(), &d.own, &d.stage);
-            put_colors(&f.global::<Look>(), &d.shown);
-        }
-        macro_rules! on {
-            ($set:ident, |$ui:ident $(, $arg:ident)*| $body:expr) => {
-                let me = Rc::downgrade(self);
-                f.$set(move |$($arg),*| {
-                    if let Some($ui) = me.upgrade() {
-                        $body;
-                    }
-                });
-            };
-        }
-        on!(on_toggle, |ui| ui.app.player.toggle());
-        on!(on_previous, |ui| ui.app.player.previous());
-        on!(on_next, |ui| ui.app.player.next());
-        on!(on_show_window, |ui| ui.show());
-        on!(on_shut, |ui| ui.close_float());
-        on!(on_grab, |ui, x, y| {
-            let held = ui.floating.borrow().as_ref().map(|f| shell::hold(f.window(), (x, y)));
-            ui.held.set(held);
-        });
-        on!(on_sized, |ui, w, h| {
-            ui.float_art.size.set((w, h, 0.0));
-            ui.paint_float();
-        });
-        on!(on_drag, |ui| ui.pull());
-        on!(on_drop, |ui| if ui.held.take().is_some() {
-            ui.keep_place();
-        });
-        self.float_art.of.set(None);
-        let front = shell::front();
-        let was = self.app.settings.lock().unwrap().floating;
-        if let Some([x, y, ..]) = was {
-            // On the right screen from the start, whose scale it takes.
-            f.window().set_position(slint::PhysicalPosition::new(x, y));
-        }
-        if let Err(e) = f.show() {
-            return self.app.player.say(&format!("The floating lyrics did not open: {e}"));
-        }
-        shell::cloak(f.window(), true);
-        *self.floating.borrow_mut() = Some(f);
-        Now::get(&self.window).set_floating(true);
-        self.show_player();
-        self.float_words();
-        let (me, began, mut placed) = (Rc::downgrade(self), Instant::now(), false);
-        self.float_soon.start(TimerMode::Repeated, Duration::from_millis(15), move || {
-            let Some(ui) = me.upgrade() else { return };
-            let Some(f) = ui.floating.borrow().as_ref().map(|f| f.clone_strong()) else { return ui.float_soon.stop() };
-            let w = f.window();
-            if !shell::painted(w) && began.elapsed() < Duration::from_millis(500) {
-                return;
-            }
-            // Showing it sets its style and size once more, so ours come after that.
-            if !placed {
-                placed = true;
-                return shell::float(w, was);
-            }
-            ui.float_soon.stop();
-            shell::cloak(w, false);
-            // A new window takes the keyboard; whoever had it goes on.
-            shell::bring_front(front);
-        });
-    }
-
-    fn close_float(self: &Rc<Self>) {
-        self.float_soon.stop();
-        self.held.set(None);
-        if let Some(f) = self.floating.take() {
-            let _ = f.hide();
-            // It may be the one that asks.
-            let _ = slint::spawn_local(async move { drop(f) });
-        }
-        Now::get(&self.window).set_floating(false);
-        self.keep_beat(&self.app.player.snapshot());
-    }
-
-    /// Lets the floating window follow the pointer that holds it.
-    fn pull(&self) {
-        let Some(held) = self.held.get() else { return };
-        // Windows answers at once, so nothing may be borrowed by then.
-        let to = self.floating.borrow().as_ref().and_then(|f| {
-            let w = f.window();
-            Some((shell::hwnd(w)?, shell::pulled(held, w.scale_factor(), FLOAT_LEAST)))
-        });
-        if let Some((window, area)) = to {
-            shell::put(window, area);
-        }
-    }
-
-    fn keep_place(&self) {
-        let area = self.floating.borrow().as_ref().map(|f| {
-            let (at, size) = (f.window().position(), f.window().size());
-            [at.x, at.y, size.width as i32, size.height as i32]
-        });
-        if area != self.app.settings.lock().unwrap().floating {
-            self.change(|s| s.floating = area);
-        }
-    }
-
-    /// Hands the lyrics of the window to the small one.
-    fn float_words(&self) {
-        let floating = self.floating.borrow();
-        let Some(f) = &*floating else { return };
-        let w = Words::get(&self.window);
-        let (at, when) = self.told.get();
-        let on = if self.app.player.snapshot().playing { when.elapsed().as_secs_f64().min(TRUST_S) } else { 0.0 };
-        let i = lyrics::active(&self.parts.borrow(), lyrics::clock(at + on, self.shift_ms()));
-        f.set_active(i.map_or(-1, |i| i as i32));
-        f.set_synced(w.get_synced());
-        f.set_note(w.get_note());
-        f.set_lines(w.get_lines());
-    }
-
-    /// Tray, media flyout and Discord, which the window need not be open for.
-    fn show_outside(&self, s: &Snapshot) {
-        if let Some(t) = &self.tray {
-            t.set_playing(s.playing);
-        }
-        let mut media = self.media.borrow_mut();
-        if media.is_none() {
-            let p = self.app.player.clone();
-            *media = Media::new(self.window.window(), move |e| match shell::action(&e, &p.snapshot()) {
-                Some(Action::Toggle) => p.toggle(),
-                Some(Action::Next) => p.next(),
-                Some(Action::Previous) => p.previous(),
-                Some(Action::Seek(s)) => p.seek(s),
-                None => {}
-            });
-        }
-        if let Some(m) = &mut *media {
-            m.show(s);
-        }
-        if let Some(d) = &mut *self.discord.borrow_mut() {
-            d.show(s);
-        }
+        page || self.words_elsewhere()
     }
 
     fn save_in(&self, after: Duration) {

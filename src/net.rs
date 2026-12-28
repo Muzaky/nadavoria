@@ -70,6 +70,18 @@ pub fn usable_proxy(typed: &str) -> (Option<&str>, Option<&'static str>) {
     }
 }
 
+/// Windows' own TLS and certificates.
+#[cfg(windows)]
+fn tls() -> TlsConfig {
+    TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build()
+}
+
+/// Android's certificates would take Java to ask; these are Mozilla's.
+#[cfg(not(windows))]
+fn tls() -> TlsConfig {
+    TlsConfig::builder().provider(TlsProvider::Rustls).root_certs(RootCerts::WebPki).build()
+}
+
 pub struct Http {
     agent: Agent,
     down: Mutex<HashMap<String, Instant>>,
@@ -79,9 +91,7 @@ impl Http {
     pub fn new(proxy: Option<&str>) -> Result<Http> {
         let mut config = Agent::config_builder()
             .http_status_as_error(false)
-            .tls_config(
-                TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build(),
-            )
+            .tls_config(tls())
             .timeout_connect(Some(Duration::from_secs(10)));
         if let Some(p) = proxy.map(str::trim).filter(|p| !p.is_empty()) {
             config =
