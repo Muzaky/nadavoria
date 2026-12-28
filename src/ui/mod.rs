@@ -4,6 +4,7 @@
 pub mod images;
 mod marks;
 mod mine;
+pub mod offline;
 pub(crate) mod pixel;
 pub mod scene;
 pub mod shell;

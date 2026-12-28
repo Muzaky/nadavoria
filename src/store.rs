@@ -118,6 +118,8 @@ pub struct Settings {
     pub shows: Shows,
     /// Similar songs follow when the queue ends.
     pub endless: bool,
+    /// On a phone, downloads wait for a network that costs nothing.
+    pub wifi_only: bool,
     /// Others see it, so only when asked for.
     pub discord: bool,
     /// Japanese lyrics in Latin letters, too.
@@ -154,6 +156,7 @@ impl Default for Settings {
             close_to_tray: true,
             shows: Shows::Both,
             endless: true,
+            wifi_only: true,
             discord: false,
             romaji: false,
             look_for_updates: true,
@@ -237,7 +240,7 @@ mod tests {
         let s: Settings = read_json(&p);
         assert_eq!((&*s.proxy, s.cache_limit_mb, s.close_to_tray), ("x", 2048, true));
         let s: Settings = read_json(&d.path().join("absent.json"));
-        assert!(s.close_to_tray && !s.discord && !s.romaji);
+        assert!(s.close_to_tray && s.wifi_only && !s.discord && !s.romaji);
         assert!(!d.path().join("absent.json.bad").exists());
     }
 
