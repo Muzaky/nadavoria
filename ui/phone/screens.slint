@@ -1,4 +1,6 @@
 import { Theme } from "../theme.slint";
+import { SleepChoices } from "../sleep.slint";
+import { Bottom } from "bottom.slint";
 import { Backend, Lists, Nav, Page, Phone } from "../state.slint";
 import { Frame } from "frame.slint";
 import { ListsSheet } from "lists.slint";
@@ -16,8 +18,12 @@ export component Screens inherits Rectangle {
     in property <length> keyboard;
     property <length> floor: max(root.foot, root.keyboard);
 
+    // The sheet of the sleep timer, opened from the player.
+    property <bool> sleeping;
+
     // Closes what lies on top. False when there is only the page.
     public function back() -> bool {
+        if (root.sleeping) { root.sleeping = false; return true; }
         if (Held.open) { Held.open = false; return true; }
         if (Lists.open) { Backend.close-lists(); return true; }
         if (lyrics.back()) { return true; }
@@ -36,8 +42,14 @@ export component Screens inherits Rectangle {
         }
         if Page.nav == Nav.settings: SettingsView { head: root.head; }
     }
-    PlayerView { head: root.head; foot: root.foot; }
+    PlayerView { head: root.head; foot: root.foot; sleep => { root.sleeping = true; } }
     lyrics := LyricsView { head: root.head; foot: root.foot; }
     MenuSheet { foot: root.foot; }
     ListsSheet { foot: root.floor; }
+    Bottom {
+        open <=> root.sleeping;
+        title: "Sleep timer";
+        foot: root.foot;
+        SleepChoices { chosen => { root.sleeping = false; } }
+    }
 }
