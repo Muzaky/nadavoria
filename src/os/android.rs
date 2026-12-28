@@ -1,34 +1,21 @@
-//! Android's side of `os`. Not there yet.
+//! Android's side of `os`: what Java does for it is in `bridge`.
 
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 use super::Site;
-use crate::{
-    error::{Error, Result},
-    spotify,
-};
+use crate::{error::Result, spotify};
 
-const NOT_YET: &str = "Not on this device yet.";
-
-fn not_yet<T>() -> Result<T> {
-    Err(Error::Refused(NOT_YET.into()))
-}
-
-pub fn seal(_plain: &[u8]) -> Result<Vec<u8>> {
-    not_yet()
-}
-
-pub fn unseal(_sealed: &[u8]) -> Result<Vec<u8>> {
-    not_yet()
-}
+mod bridge;
+pub use self::bridge::{awake, background, cover, hide, install, open, seal, show, unseal};
 
 /// Opens the site's sign-in and waits for its cookies.
-pub fn sign_in(_site: Site, _data: &Path) -> Result<String> {
-    not_yet()
+pub fn sign_in(site: Site, _data: &Path) -> Result<String> {
+    bridge::sign_in(site)
 }
 
 /// Deletes what the sign-in kept. `false` when something is left.
 pub fn forget(site: Site, data: &Path) -> bool {
+    bridge::forget(site);
     if site == Site::YouTube {
         return true;
     }
@@ -36,11 +23,3 @@ pub fn forget(site: Site, data: &Path) -> bool {
     let _ = fs::remove_dir_all(&folder);
     !folder.exists()
 }
-
-/// Shows a page or a folder in the program that is for it.
-pub fn open(_what: &str) -> io::Result<()> {
-    Err(io::Error::other(NOT_YET))
-}
-
-/// Leaves the app running behind the home screen.
-pub fn background() {}

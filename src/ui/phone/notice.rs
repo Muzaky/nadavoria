@@ -46,6 +46,11 @@ impl Notice {
         Say::Show
     }
 
+    /// The cover of the song that was told of; none while nothing was.
+    pub(super) fn thumb(&self) -> Option<String> {
+        self.shown.as_ref().and_then(|(s, _)| s.track.as_ref()).map(|t| t.thumb.clone())
+    }
+
     /// What to tell about keeping the screen on, if that changed.
     pub(super) fn awake(&mut self, lyrics: bool, playing: bool) -> Option<bool> {
         let on = lyrics && playing;

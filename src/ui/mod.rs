@@ -401,6 +401,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
             b.set_version(b.get_version().wrapping_add(1));
             ui.recolor(false);
             ui.mist();
+            ui.cover_outside();
         })
     });
     let rows = Rc::new(VecModel::default());
@@ -685,6 +686,7 @@ impl Ui {
             let px = |l: f32| (l * ui.window.window().scale_factor()).round().clamp(0.0, 8000.0) as u32;
             ui.misty.set((px(w), px(h)));
             ui.mist();
+            ui.look_at_words();
         });
         on!(on_staged, |ui, w, h, column, above| {
             let scale = ui.window.window().scale_factor();
@@ -2245,7 +2247,7 @@ impl Ui {
             let shows = !ui.hidden.get()
                 && !ui.dress.borrow().own.pixel_art
                 && ui.dress.borrow().scene.is_none()
-                && ui.views.borrow().now().place == Place::NowPlaying;
+                && (ui.views.borrow().now().place == Place::NowPlaying || ui.mist_elsewhere());
             if !shows {
                 if ui.mist_of.take().is_some() {
                     // Once it has faded away.

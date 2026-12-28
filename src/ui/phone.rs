@@ -1,20 +1,53 @@
 //! What only a phone has around the window. It offers the names of `desk.rs`, and does nothing where a
 //! phone has no such thing.
 
-use std::{path::Path, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    path::Path,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use slint::{CloseRequestResponse, ComponentHandle, Global};
 
 use super::views::Place;
-use super::{App, Ui};
-use crate::{Lists, Phone, Stage, model::Track, os, pack, player::Snapshot, shop, theme::Theme};
+use super::{App, Ui, later};
+use crate::{
+    Lists, Phone, Stage,
+    model::Track,
+    os::{self, heard},
+    pack,
+    player::{Player, Snapshot},
+    shop,
+    theme::Theme,
+};
 
-/// All of it that `Ui` holds: nothing yet.
-pub(super) struct Outside;
+#[path = "phone/notice.rs"]
+mod notice;
+use notice::{Notice, Say, ms};
+
+/// The side of the cover that the notification gets, in pixels.
+const COVER: u32 = 512;
+
+/// All of it that `Ui` holds: what the system was told.
+pub(super) struct Outside {
+    notice: RefCell<Notice>,
+    player: Arc<Player>,
+}
 
 impl Outside {
-    pub(super) fn new(_app: &Arc<App>) -> Outside {
-        Outside
+    pub(super) fn new(app: &Arc<App>) -> Outside {
+        heard::listen(&app.player);
+        Outside { notice: RefCell::default(), player: app.player.clone() }
+    }
+}
+
+/// Android ended the window: with nothing to show it, nothing plays on.
+impl Drop for Outside {
+    fn drop(&mut self) {
+        heard::deafen();
+        self.player.pause();
     }
 }
 
@@ -99,6 +132,16 @@ impl Ui {
 
     pub(super) fn start_outside(self: &Rc<Self>) {
         self.show();
+        heard::on_network(|| later(|ui| ui.network_changed()));
+        self.network_changed();
+    }
+
+    fn network_changed(self: &Rc<Self>) {
+        let Some((online, metered)) = heard::network() else { return };
+        // Task 10's `offline::network(self, online, metered)` takes this over: the quality and the queue, too.
+        let phone = Phone::get(&self.window);
+        phone.set_offline(!online);
+        phone.set_metered(metered);
     }
 
     pub(super) fn show(self: &Rc<Self>) {
@@ -147,8 +190,56 @@ impl Ui {
 
     pub(super) fn paint_float(self: &Rc<Self>) {}
 
-    /// The notification and the lock screen come with the bridge to Java.
-    pub(super) fn show_outside(&self, _s: &Snapshot) {}
+    /// Whether the lyrics that show have a ground of their own to paint.
+    pub(super) fn mist_elsewhere(&self) -> bool {
+        self.words_elsewhere()
+    }
+
+    /// The lyrics were opened: their words load and the beat starts, also while the player says nothing.
+    pub(super) fn look_at_words(self: &Rc<Self>) {
+        self.show_player();
+    }
+
+    /// Keeps the notification, the lock screen and the screen's light up to date.
+    pub(super) fn show_outside(&self, s: &Snapshot) {
+        let (say, awake) = {
+            let mut n = self.outside.notice.borrow_mut();
+            (n.say(s, Instant::now()), n.awake(self.words_elsewhere(), s.playing))
+        };
+        match (say, &s.track) {
+            (Say::Show, Some(t)) => {
+                os::show(&os::Playing {
+                    title: &t.title,
+                    artist: &t.artist,
+                    album: &t.album,
+                    playing: s.playing,
+                    buffering: s.buffering,
+                    live: s.live,
+                    position_ms: ms(s.position_s),
+                    duration_ms: ms(s.duration_s),
+                });
+                // Android may end the app while it rests, so where it stopped is kept at once.
+                if !s.playing {
+                    self.save_in(Duration::from_millis(50));
+                }
+            }
+            (Say::Hide, _) => os::hide(),
+            _ => {}
+        }
+        if let Some(on) = awake {
+            os::awake(on);
+        }
+        self.cover_outside();
+    }
+
+    /// Hands the cover over, once it is there.
+    pub(super) fn cover_outside(&self) {
+        let Some(thumb) = self.outside.notice.borrow().thumb() else { return };
+        let picture = self.images.borrow_mut().get(&thumb, COVER).to_rgb8();
+        if let Some(picture) = self.outside.notice.borrow_mut().cover(&thumb, picture) {
+            os::cover(picture.as_ref().map(|p| (p.as_bytes(), p.width(), p.height())));
+        }
+    }
 
     /// A phone's app cannot start itself again.
     pub(super) fn restart(&self) {}

@@ -19,7 +19,7 @@ use jni::{
 use crate::{
     error::{Error, Result as AppResult},
     log,
-    os::{Site, heard},
+    os::{Playing, Site, heard},
 };
 
 static CLASS: OnceLock<Global<JClass<'static>>> = OnceLock::new();
@@ -69,7 +69,12 @@ fn waiting() -> std::sync::MutexGuard<'static, Option<Waiting>> {
     WAITING.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-extern "system" fn signed_in<'local>(mut env: EnvUnowned<'local>, _: JClass<'local>, site: sys::jint, cookies: JString<'local>) {
+extern "system" fn signed_in<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JClass<'local>,
+    site: sys::jint,
+    cookies: JString<'local>,
+) {
     env.with_env(|env| -> Result<()> {
         let cookies = if cookies.is_null() { None } else { Some(cookies.try_to_string(env)?) };
         if let Some((_, tell)) = waiting().take_if(|w| w.0 == site) {
@@ -87,18 +92,7 @@ fn call<T>(f: impl FnOnce(&mut Env, &JClass<'static>) -> Result<T>) -> Option<T>
     done.map_err(|e| log::line(&format!("Android: {e}"))).ok()
 }
 
-/// What the notification and the lock screen show.
-pub struct Playing<'a> {
-    pub title: &'a str,
-    pub artist: &'a str,
-    pub album: &'a str,
-    pub playing: bool,
-    pub buffering: bool,
-    pub live: bool,
-    pub position_ms: i64,
-    pub duration_ms: i64,
-}
-
+/// Puts the song into the notification and the lock screen.
 pub fn show(p: &Playing) {
     call(|env, class| {
         let (title, artist, album) = (env.new_string(p.title)?, env.new_string(p.artist)?, env.new_string(p.album)?);
@@ -127,15 +121,15 @@ pub fn cover(picture: Option<(&[u8], u32, u32)>) {
         let sig = jni_sig!("([III)V");
         let Some((rgb, width, height)) = picture else {
             let none = JIntArray::null();
-            env.call_static_method(class, jni_str!("cover"), sig, &[
-                JValue::Object(&none),
-                JValue::Int(0),
-                JValue::Int(0),
-            ])?;
+            env.call_static_method(
+                class,
+                jni_str!("cover"),
+                sig,
+                &[JValue::Object(&none), JValue::Int(0), JValue::Int(0)],
+            )?;
             return Ok(());
         };
-        let argb: Vec<i32> =
-            rgb.chunks_exact(3).map(|p| i32::from_be_bytes([0xff, p[0], p[1], p[2]])).collect();
+        let argb: Vec<i32> = rgb.chunks_exact(3).map(|p| i32::from_be_bytes([0xff, p[0], p[1], p[2]])).collect();
         let array = JIntArray::new(env, argb.len())?;
         array.set_region(env, 0, &argb)?;
         let args = [JValue::Object(&array), JValue::Int(width as i32), JValue::Int(height as i32)];
