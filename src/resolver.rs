@@ -48,6 +48,8 @@ pub struct Stream {
     pub duration_ms: u64,
     pub expires_at: u64,
     pub client: &'static str,
+    /// What it was picked with, so that a new URL is of the same file.
+    pub quality: Quality,
 }
 
 pub enum Resolved {
@@ -77,7 +79,6 @@ impl Resolver {
 
     pub fn set_quality(&self, q: Quality) {
         *self.quality.lock().unwrap() = q;
-        self.streams.lock().unwrap().clear();
     }
 
     /// The live stream behind a manifest that `resolve` gave.
@@ -90,6 +91,18 @@ impl Resolver {
     }
 
     pub fn resolve(&self, video_id: &str) -> Result<Resolved> {
+        let quality = *self.quality.lock().unwrap();
+        self.at(video_id, quality)
+    }
+
+    /// Another URL for the file that a stream was of, at its quality whatever is set by now: a download
+    /// goes on when the network, and with it the address that the URL is for, has changed.
+    pub fn again(&self, old: &Stream) -> Result<Resolved> {
+        self.forget(&old.video_id);
+        self.at(&old.video_id, old.quality)
+    }
+
+    fn at(&self, video_id: &str, quality: Quality) -> Result<Resolved> {
         if !valid_video_id(video_id) {
             return Err(Error::Unplayable("This is not a video id".into()));
         }
@@ -97,11 +110,10 @@ impl Resolver {
         {
             let mut streams = self.streams.lock().unwrap();
             streams.retain(|_, s| s.expires_at > now + EXPIRY_MARGIN);
-            if let Some(s) = streams.get(video_id) {
+            if let Some(s) = streams.get(video_id).filter(|s| s.quality == quality) {
                 return Ok(Resolved::File(s.clone()));
             }
         }
-        let quality = *self.quality.lock().unwrap();
         let resolved = self.find(video_id, quality).map_err(|e| match e {
             Error::Refused(why) if at_fault(&why) => Error::Unplayable(why),
             e => e,
@@ -160,7 +172,7 @@ impl Resolver {
     fn rescue(&self, ytdlp: &YtDlp, id: &str, q: Quality, quick: bool, budget: Duration) -> Result<Stream> {
         let (picked, available_at) = fallback::read(&(ytdlp.run)(&ytdlp.args(id, q, quick), budget)?)?;
         std::thread::sleep(fallback::wait(available_at, self.yt.now()));
-        self.checked(id, "yt-dlp", picked)
+        self.checked(id, "yt-dlp", q, picked)
     }
 
     /// YouTube's player API, with a new visitor whenever one is not trusted.
@@ -205,7 +217,7 @@ impl Resolver {
             };
         }
         let picked = pick_audio(&answer.json, quality).ok_or_else(|| Error::Refused(NO_AUDIO.into()))?;
-        let stream = self.checked(video_id, client.name(), picked);
+        let stream = self.checked(video_id, client.name(), quality, picked);
         if matches!(stream, Err(Error::Refused(_))) {
             self.yt.drop_visitor(&answer.visitor);
         }
@@ -213,7 +225,7 @@ impl Resolver {
     }
 
     /// Some visitors get only the first minute of a file: ask for its last byte before trusting it.
-    fn checked(&self, video_id: &str, client: &'static str, p: Picked) -> Result<Stream> {
+    fn checked(&self, video_id: &str, client: &'static str, quality: Quality, p: Picked) -> Result<Stream> {
         let urls = mirrors(&p.url);
         let at = p.size.map_or(0, |s| s.saturating_sub(1));
         let mut size = p.size;
@@ -239,6 +251,7 @@ impl Resolver {
             duration_ms: p.duration_ms,
             expires_at,
             client,
+            quality,
         })
     }
 
@@ -336,6 +349,21 @@ mod tests {
             Resolved::File(s) => s,
             Resolved::Live { .. } => panic!("live"),
         }
+    }
+
+    #[test]
+    fn a_new_url_is_for_the_same_file_whatever_is_set_by_now() {
+        let s = serve(|_, _, base| ok(base), |_| true);
+        let r = resolver(&s);
+        let best = file(r.resolve(ID));
+        r.set_quality(Quality::DataSaver);
+        assert_eq!(file(r.again(&best)).itag, best.itag);
+        let saving = file(r.resolve(ID));
+        assert_ne!(saving.itag, best.itag);
+        let asked = s.count("/youtubei/v1/player");
+        r.set_quality(Quality::DataSaver);
+        assert_eq!(file(r.resolve(ID)).itag, saving.itag);
+        assert_eq!(s.count("/youtubei/v1/player"), asked, "a network that says the same again asks nothing");
     }
 
     #[test]

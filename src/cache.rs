@@ -557,8 +557,7 @@ fn download(file: Weak<TrackFile>, cache: Weak<Cache>, r: Arc<Resolver>, mut str
         if matches!(got, Err(Error::Refused(_))) {
             // The URL ran out: another one for the same file, and the same bytes again.
             refusals += 1;
-            r.forget(&id);
-            got = match r.resolve(&id) {
+            got = match r.again(&stream) {
                 _ if refusals > 3 => return give_up("YouTube refused the rest of this track".into()),
                 Ok(Resolved::File(s)) if s.itag == stream.itag && s.size == stream.size => {
                     stream = s;
