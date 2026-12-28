@@ -450,6 +450,7 @@ export component Toggle inherits Rectangle {
 
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
+    out property <bool> focused: input.has-focus;
     in property <string> placeholder;
     in property <string> label: root.placeholder;
     in property <bool> multi-line;
