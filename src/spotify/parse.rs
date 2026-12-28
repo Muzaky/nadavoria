@@ -55,7 +55,10 @@ fn plain(s: &str) -> String {
 
 /// A song; `None` for an episode, a file of the user's own, or one that is gone.
 fn track(v: &Value) -> Option<Track> {
-    let uri = text(v, "/uri");
+    track_of(text(v, "/uri"), v)
+}
+
+fn track_of(uri: &str, v: &Value) -> Option<Track> {
     let title = text(v, "/name");
     if !uri.starts_with(SPOTIFY_TRACK) || title.is_empty() {
         return None;
@@ -219,7 +222,9 @@ fn count(v: &Value) -> String {
 /// The songs of a piece of a list, and what asks for the next one.
 fn songs(v: &Value, one: &str, id: &str, from: u32) -> (Vec<Track>, Option<String>) {
     let all = list(v, "/items");
-    let tracks = all.iter().filter_map(|i| track(at(i, one))).collect();
+    // Liked songs have their id beside the song instead of in it.
+    let song = |i| track(at(i, one)).or_else(|| track_of(text(i, "/track/_uri"), at(i, one)));
+    let tracks = all.iter().filter_map(song).collect();
     let end = u64::from(from) + all.len() as u64;
     let more = !all.is_empty() && end < v["totalCount"].as_u64().unwrap_or(0);
     (tracks, more.then(|| format!("{id}#{end}")))
@@ -322,9 +327,13 @@ mod tests {
         assert_eq!((p.tracks.len(), p.shelves.len(), &*p.shelves[0].title), (1, 1, "Albums"));
         assert!(matches!(&p.shelves[0].items[0], Item::Card(c) if c.subtitle == "1999"));
 
-        let l = json!({"me": {"library": {"tracks": {"totalCount": 2, "items": [{"track": {"data": song(1)}}]}}}});
+        let mut one = song(1);
+        one.as_object_mut().unwrap().remove("uri");
+        let l = json!({"me": {"library": {"tracks": {"totalCount": 2, "items": [
+            {"track": {"_uri": "spotify:track:t1", "data": one}}]}}}});
         let p = page(CardKind::Playlist, LIKED, 0, &l).unwrap();
         assert_eq!((&*p.subtitle, p.more.as_deref()), ("2 songs", Some("spotify:collection:tracks#1")));
+        assert_eq!((&*p.tracks[0].title, &*p.tracks[0].spotify), ("Song 1", "spotify:track:t1"));
     }
 
     #[test]
