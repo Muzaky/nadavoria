@@ -1360,7 +1360,7 @@ mod tests {
         r.p.set_repeat(Repeat::One);
         r.p.play_all(many("a"), 0);
         r.p.set_sleep(Sleep::In(Duration::from_secs(2)));
-        wait_for("the fade", || told(&r) < 0.14);
+        wait_for("the fade", || told(&r) < 0.45 * DUCKED);
         // The fade keeps its share of a volume set while it runs.
         let share = told(&r) / (0.5 * DUCKED);
         r.p.set_volume(1.0);
