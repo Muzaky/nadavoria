@@ -70,7 +70,7 @@ export component MenuSheet inherits Rectangle {
         }
         // As tall as its choices. On a screen too short for them they scroll, and half of one shows that.
         list := Flickable {
-            property <length> room: root.height - 156px - root.foot;
+            property <length> room: root.height - 180px - root.foot;
             height: choices.preferred-height <= self.room ? choices.preferred-height
                 : Math.floor((self.room - 32px) / 52px) * 52px + 32px;
             content-height: choices.preferred-height;

@@ -1,0 +1,41 @@
+import { Theme } from "../theme.slint";
+import { Backend, Lists, Nav, Page, Phone } from "../state.slint";
+import { Frame } from "frame.slint";
+import { ListsSheet } from "lists.slint";
+import { Held, MenuSheet } from "menu.slint";
+import { PagesView } from "pages.slint";
+import { PlayerView } from "player.slint";
+import { SettingsView } from "settings.slint";
+
+// All screens of the phone, one over the other.
+export component Screens inherits Rectangle {
+    // What the system's bars cover, and how high the on-screen keyboard is.
+    in property <length> head;
+    in property <length> foot;
+    in property <length> keyboard;
+    property <length> floor: max(root.foot, root.keyboard);
+
+    // Closes what lies on top. False when there is only the page.
+    public function back() -> bool {
+        if (Held.open) { Held.open = false; return true; }
+        if (Lists.open) { Backend.close-lists(); return true; }
+        if (Phone.lyrics-open) { Phone.lyrics-open = false; return true; }
+        if (Phone.player-open) { Phone.player-open = false; return true; }
+        return false;
+    }
+    public function focus-search() { pages.focus-search(); }
+
+    Frame {
+        head: 0px;
+        foot: root.floor;
+        typing: root.keyboard > 0px;
+        pages := PagesView {
+            head: root.head;
+            visible: Page.nav != Nav.settings;
+        }
+        if Page.nav == Nav.settings: SettingsView { head: root.head; }
+    }
+    PlayerView { head: root.head; foot: root.foot; }
+    MenuSheet { foot: root.foot; }
+    ListsSheet { foot: root.floor; }
+}

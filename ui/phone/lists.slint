@@ -29,7 +29,7 @@ component ListRow inherits Rectangle {
 export component ListsSheet inherits Rectangle {
     in property <length> foot;
     // Under the sheet's title, down to the foot.
-    property <length> room: root.height - 48px - 60px - 12px - root.foot;
+    property <length> room: root.height - 48px - 64px - 12px - root.foot;
     property <bool> shown: Lists.open;
     // `Bottom` shuts itself, so its `open` is told and not bound: a binding would be lost with that.
     property <bool> typing;
