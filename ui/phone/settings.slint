@@ -391,7 +391,8 @@ export component SettingsView inherits Flickable {
             }
         }
 
-        Group {
+        // Only the app's own look comes with a phone.
+        if Prefs.themes.length > 1: Group {
             name: "Look";
             VerticalLayout {
                 padding: 12px;

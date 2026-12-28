@@ -106,8 +106,8 @@ for a newer one every week. If you have yt-dlp on the `PATH`, that one is used a
 ## Android
 
 The same Nadavoria with screens made for a phone, from the same source and with the same version number. It needs
-Android 8.0 or newer on a 64-bit ARM phone. It is new, and **playback in the background has not been tested on a phone
-yet**: the screen off, the lock screen, calls and headphone buttons may not do what is written here.
+Android 8.0 or newer on a 64-bit ARM phone. It is new, and **has only been tested on a virtual phone with Android 15**:
+on a real one, playback with the screen off, signing in or headphone buttons may still behave differently.
 
 - Search, browse, lyrics, endless play and radio, likes and playlists, and your Spotify library, as on Windows.
 - Made for a thumb: swipe the small player sideways for the next song or up to open it, swipe a song to the right to
@@ -346,6 +346,7 @@ On Windows:
 |---|---|
 | Settings, themes, queue and session | `%APPDATA%\Nadavoria` |
 | Music | `%LOCALAPPDATA%\Nadavoria\cache`, or a folder you choose in Settings |
+| Covers of downloads | `%LOCALAPPDATA%\Nadavoria\covers` |
 
 `NADA_DATA=<folder>` keeps everything in one folder, and `NADA_SESSION=<file>` moves only the session.
 
