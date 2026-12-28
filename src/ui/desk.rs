@@ -27,6 +27,9 @@ const FLOAT_COVER: u32 = 64;
 /// `min-width` and `min-height` in `ui/floating.slint`.
 const FLOAT_LEAST: (f32, f32) = (320.0, 56.0);
 
+/// Whether downloads wait their turn, two at a time and for a network that will do.
+pub(super) const QUEUES: bool = false;
+
 /// All of it that `Ui` holds.
 pub(super) struct Outside {
     /// Without it the window cannot hide.

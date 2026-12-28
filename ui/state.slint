@@ -23,6 +23,8 @@ export struct Row {
     // From there, and not from YouTube.
     spotify: bool,
     saved: Saved,
+    // It plays without a network, downloaded or only kept from playing it.
+    here: bool,
     progress: float,
     has-artist: bool,
     has-album: bool,

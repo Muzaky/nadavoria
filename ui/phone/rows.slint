@@ -150,7 +150,7 @@ component TrackRow inherits Rectangle {
     property <bool> in-queue: Page.nav == Nav.queue;
     property <bool> current: root.in-queue ? Now.index == root.data.index : Now.any && Now.id == root.data.id;
     // Cannot be played without a network.
-    property <bool> away: Phone.offline && root.data.saved != Saved.yes;
+    property <bool> away: Phone.offline && !root.data.here;
     property <length> dx: swipe.current-position.x - swipe.pressed-position.x;
     property <bool> locked;
     property <bool> armed: root.locked && root.dx >= 72px;

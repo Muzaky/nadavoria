@@ -1,12 +1,29 @@
 //! What a phone does about its network: what it may cost, downloading a whole list, and being without one.
 
 use std::{
-    collections::{HashSet, VecDeque},
+    cell::RefCell,
+    collections::{HashMap, HashSet, VecDeque},
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
-use super::views::Place;
-use crate::{error::Result, formats::Quality, model::Track};
+use slint::{Global, Timer, TimerMode};
+
+use super::{
+    App, Coming, Ui, follow, later, spawn,
+    views::{Place, State},
+};
+use crate::{
+    Phone,
+    error::{Error, Result},
+    formats::Quality,
+    model::Track,
+    spotify::is_theirs,
+};
 
 /// Downloads at the same time, of a list and single ones together.
 const AT_ONCE: usize = 2;
@@ -117,6 +134,288 @@ impl Network {
 
     pub fn reloaded(&mut self, now: Instant) {
         self.reloaded = Some(now);
+    }
+}
+
+/// What `Ui` keeps for all of this.
+#[derive(Default)]
+pub struct Kept {
+    net: RefCell<Network>,
+    queue: RefCell<Queue>,
+    /// Set for a running download that is not wanted any more.
+    running: RefCell<HashMap<String, Arc<AtomicBool>>>,
+    reload: Timer,
+}
+
+impl Kept {
+    pub fn online(&self) -> bool {
+        self.net.borrow().online
+    }
+
+    pub fn metered(&self) -> bool {
+        self.net.borrow().metered
+    }
+}
+
+/// The phone tells how its network is, at the start and at each change.
+#[cfg_attr(not(phone), allow(dead_code))]
+pub(super) fn network(ui: &Rc<Ui>, online: bool, metered: bool) {
+    let was = ui.offline.online();
+    let change = ui.offline.net.borrow_mut().changed(online, metered);
+    let phone = Phone::get(&ui.window);
+    phone.set_offline(!online);
+    phone.set_metered(metered);
+    let set = ui.app.settings.lock().unwrap().quality;
+    ui.app.resolver.set_quality(quality(set, metered));
+    let (cache, matcher) = (ui.app.cache.clone(), ui.app.matcher.clone());
+    let here = move |t: &Track| cache.has(&matcher.known_id(&t.video_id).unwrap_or_else(|| t.video_id.clone()));
+    ui.app.player.set_offline((!online).then(|| Box::new(here) as _));
+    match change {
+        Change::StartsWithout if ui.views.borrow().now().place == Place::Home => ui.go(open_on(false)),
+        Change::Back => {
+            let wait = ui.offline.net.borrow().reload_in(Instant::now());
+            ui.offline.reload.start(TimerMode::SingleShot, wait, || later(|ui| ui.reload()));
+        }
+        _ => {}
+    }
+    // Which rows are dim.
+    if was != online {
+        ui.show_rows(true);
+    }
+    ui.pump();
+}
+
+/// All songs of the list of a page, on a worker. `loaded` is what the page holds of them.
+fn read_list(app: &App, of: &Place, loaded: Vec<Track>) -> Result<Vec<Track>> {
+    // Asked anew: the page takes its own rest meanwhile, so it has no telling where that begins.
+    let Place::Page(kind, id) = of else { return Ok(loaded) };
+    let p = if is_theirs(id) { app.spotify.page(*kind, id)? } else { app.catalog.open(*kind, id)? };
+    if p.tracks.is_empty() {
+        return Ok(loaded);
+    }
+    all_tracks(p.tracks, p.more, |m| if is_theirs(m) { app.spotify.more(m) } else { app.catalog.more(m) })
+}
+
+/// Downloads one song, on a worker; one of Spotify's is looked for on YouTube Music first.
+fn fetch(app: &Arc<App>, t: Track, stop: &AtomicBool) -> (Track, Result<()>) {
+    static ONE_SEARCH: Mutex<()> = Mutex::new(());
+    let found = if t.unmatched() {
+        let _one = ONE_SEARCH.lock();
+        match app.matcher.find(&t) {
+            Ok(found) => {
+                let song = found.clone();
+                later(move |ui| ui.found(song));
+                found
+            }
+            Err(e) => return (t, Err(e)),
+        }
+    } else {
+        t
+    };
+    let r = if stop.load(Relaxed) { Err(Error::Cancelled) } else { follow(app, &found) };
+    (found, r)
+}
+
+impl Ui {
+    pub(super) fn connect_offline(self: &Rc<Self>) {
+        let phone = Phone::get(&self.window);
+        phone.set_wifi_only(self.app.settings.lock().unwrap().wifi_only);
+        let me = Rc::downgrade(self);
+        phone.on_set_wifi_only(move |on| {
+            let Some(ui) = me.upgrade() else { return };
+            ui.change(|s| s.wifi_only = on);
+            Phone::get(&ui.window).set_wifi_only(on);
+            ui.pump();
+        });
+        let me = Rc::downgrade(self);
+        phone.on_download_all(move || me.upgrade().into_iter().for_each(|ui| ui.download_all()));
+    }
+
+    /// What `Phone` says about the list of the page that shows.
+    pub(super) fn show_downloads(&self) {
+        let views = self.views.borrow();
+        let Some(view) = views.get() else { return };
+        let wifi_only = self.app.settings.lock().unwrap().wifi_only;
+        let (queue, net) = (self.offline.queue.borrow(), self.offline.net.borrow());
+        let all = queue.downloads_all(&view.place);
+        let downloads = self.downloads.borrow();
+        let how_far = |t: &Track| downloads.iter().find(|d| key(&d.track) == key(t)).map_or(0.0, |d| d.progress);
+        let phone = Phone::get(&self.window);
+        phone.set_downloads_all(all);
+        phone.set_all_progress(if all { queue.progress(how_far) } else { 0.0 });
+        phone.set_all_note(if all { queue.note(net.online, net.metered, wifi_only) } else { String::new() }.into());
+    }
+
+    /// Shows a song as on its way.
+    fn coming(&self, t: &Track) {
+        let mut all = self.downloads.borrow_mut();
+        all.retain(|d| key(&d.track) != key(t) || !d.failed);
+        if !all.iter().any(|d| key(&d.track) == key(t)) {
+            all.push(Coming { track: t.clone(), progress: 0.0, failed: false });
+        }
+    }
+
+    /// One song, when its turn comes.
+    pub(super) fn line_up(self: &Rc<Self>, t: Track) {
+        if !self.offline.queue.borrow_mut().add(t.clone()) {
+            return;
+        }
+        self.coming(&t);
+        self.files_changed();
+        self.pump();
+    }
+
+    /// Somebody took a song away that may wait or run.
+    pub(super) fn unqueue(self: &Rc<Self>, t: &Track) {
+        if !self.offline.queue.borrow().has(key(t)) {
+            return;
+        }
+        self.offline.queue.borrow_mut().remove(key(t));
+        if let Some(stop) = self.offline.running.borrow_mut().remove(key(t)) {
+            stop.store(true, Relaxed);
+        }
+        self.downloads.borrow_mut().retain(|d| key(&d.track) != key(t));
+        self.pump();
+    }
+
+    /// Starts what may start now.
+    fn pump(self: &Rc<Self>) {
+        loop {
+            let wifi_only = self.app.settings.lock().unwrap().wifi_only;
+            let (online, metered) = (self.offline.online(), self.offline.metered());
+            let Some(t) = self.offline.queue.borrow_mut().take(online, metered, wifi_only) else { break };
+            let stop = Arc::new(AtomicBool::new(false));
+            self.offline.running.borrow_mut().insert(key(&t).into(), stop.clone());
+            let (app, song, flag) = (self.app.clone(), t.clone(), stop.clone());
+            spawn(move || fetch(&app, song, &flag), move |ui, (found, r)| ui.came(&found, r, &stop));
+        }
+        self.show_downloads();
+    }
+
+    /// A song of Spotify's that waited is known now by its video.
+    fn found(self: &Rc<Self>, t: Track) {
+        if let Some(d) = self.downloads.borrow_mut().iter_mut().find(|d| key(&d.track) == key(&t)) {
+            d.track = t;
+        }
+        self.learn_ids();
+    }
+
+    /// A download from the queue has ended.
+    fn came(self: &Rc<Self>, t: &Track, r: Result<()>, stop: &AtomicBool) {
+        let k = key(t);
+        if stop.load(Relaxed) {
+            // It may have come all the same.
+            if !self.offline.queue.borrow().has(k) {
+                let _ = self.app.cache.remove(&t.video_id);
+            }
+            self.files_changed();
+            return self.pump();
+        }
+        self.offline.running.borrow_mut().remove(k);
+        let online = self.offline.online();
+        let listed = self.offline.queue.borrow().in_list(k);
+        let told = self.offline.queue.borrow_mut().finish(k, r.is_ok(), online);
+        {
+            let mut all = self.downloads.borrow_mut();
+            match all.iter_mut().find(|d| key(&d.track) == k) {
+                // It waits for the network.
+                Some(d) if r.is_err() && !online => d.progress = 0.0,
+                Some(d) if r.is_err() => d.failed = true,
+                _ => all.retain(|d| key(&d.track) != k),
+            }
+        }
+        match r {
+            Err(e) if online && !listed => self.app.player.say(&format!("“{}” was not downloaded: {e}", t.title)),
+            _ => {}
+        }
+        if let Some(note) = told {
+            self.app.player.say(&note);
+        }
+        self.files_changed();
+        self.pump();
+    }
+
+    /// The button of the page's list: starts it, or stops it.
+    fn download_all(self: &Rc<Self>) {
+        let (of, loaded) = {
+            let views = self.views.borrow();
+            let loaded: Vec<Track> = views.now().blocks.iter().flat_map(|b| b.tracks().iter().cloned()).collect();
+            (views.now().place.clone(), loaded)
+        };
+        let press = self.offline.queue.borrow_mut().press(&of);
+        match press {
+            Press::Busy => self.tell("Another list is still downloading."),
+            Press::Stop(running) => {
+                for t in &running {
+                    if let Some(stop) = self.offline.running.borrow_mut().remove(key(t)) {
+                        stop.store(true, Relaxed);
+                    }
+                    let id = self.app.matcher.known_id(&t.video_id).unwrap_or_else(|| t.video_id.clone());
+                    // One that is still being looked for has nothing to remove.
+                    let _ = self.app.cache.remove(&id);
+                }
+                let queue = self.offline.queue.borrow();
+                self.downloads.borrow_mut().retain(|d| d.failed || queue.has(key(&d.track)));
+                drop(queue);
+                self.files_changed();
+                self.pump();
+            }
+            Press::Read(ticket) => {
+                self.show_downloads();
+                let app = self.app.clone();
+                spawn(move || read_list(&app, &of, loaded), move |ui, r| ui.listed_songs(ticket, r));
+            }
+        }
+    }
+
+    /// The songs of the list have been read.
+    fn listed_songs(self: &Rc<Self>, ticket: u64, r: Result<Vec<Track>>) {
+        if !self.offline.queue.borrow().reading(ticket) {
+            return;
+        }
+        let drop_it = |why: &str| {
+            self.offline.queue.borrow_mut().drop_list(ticket);
+            self.tell(why);
+        };
+        match r {
+            Err(e) => drop_it(&format!("The list was not read: {e}")),
+            Ok(all) => {
+                let cache = &self.app.cache;
+                let todo = missing(all, |t| self.app.matcher.known(t).is_some_and(|t| cache.is_pinned(&t.video_id)));
+                let (set, limit, wifi_only) = {
+                    let s = self.app.settings.lock().unwrap();
+                    (s.quality, u64::from(s.cache_limit_mb) << 20, s.wifi_only)
+                };
+                let kept = cache.entries().iter().filter(|e| e.pinned).map(|e| e.size).sum();
+                let at = quality(set, self.offline.metered() && !wifi_only);
+                if let Some(why) = too_large(&todo, at, limit, kept) {
+                    drop_it(&why);
+                } else if todo.is_empty() {
+                    drop_it("All songs here are downloaded.");
+                } else {
+                    todo.iter().for_each(|t| self.coming(t));
+                    self.offline.queue.borrow_mut().fill(ticket, todo);
+                    self.files_changed();
+                }
+            }
+        }
+        self.pump();
+    }
+
+    /// Loads again what could not be had without a network.
+    fn reload(self: &Rc<Self>) {
+        if !self.offline.online() {
+            return;
+        }
+        let wants = {
+            let views = self.views.borrow();
+            let v = views.now();
+            v.place == Place::Library || matches!(v.state, State::Failed { retry: true, .. })
+        };
+        if wants {
+            self.offline.net.borrow_mut().reloaded(Instant::now());
+            self.load();
+        }
     }
 }
 
@@ -248,6 +547,16 @@ impl Queue {
             l.total -= 1;
             self.ended();
         }
+    }
+
+    /// Whether a song is one of the list's.
+    pub fn in_list(&self, key_of: &str) -> bool {
+        self.list.as_ref().is_some_and(|l| l.keys.contains(key_of))
+    }
+
+    /// Whether the list of this ticket still waits for its songs.
+    pub fn reading(&self, ticket: u64) -> bool {
+        self.list.as_ref().is_some_and(|l| l.ticket == ticket && l.total == 0)
     }
 
     pub fn downloads_all(&self, of: &Place) -> bool {

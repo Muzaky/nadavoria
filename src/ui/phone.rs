@@ -27,6 +27,9 @@ use crate::{
 mod notice;
 use notice::{Notice, Say, ms};
 
+/// Whether downloads wait their turn, two at a time and for a network that will do.
+pub(super) const QUEUES: bool = true;
+
 /// The side of the cover that the notification gets, in pixels.
 const COVER: u32 = 512;
 
@@ -138,10 +141,7 @@ impl Ui {
 
     fn network_changed(self: &Rc<Self>) {
         let Some((online, metered)) = heard::network() else { return };
-        // Task 10's `offline::network(self, online, metered)` takes this over: the quality and the queue, too.
-        let phone = Phone::get(&self.window);
-        phone.set_offline(!online);
-        phone.set_metered(metered);
+        super::offline::network(self, online, metered);
     }
 
     pub(super) fn show(self: &Rc<Self>) {
