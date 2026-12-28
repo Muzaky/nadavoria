@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mark of assets/logo/kit.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.2" android:scaleY="0.2" android:translateX="28.40" android:translateY="28.20">
+        <path android:fillColor="#F0B3C4" android:pathData="M20.5 194C20.5 100 32 34 75 34C122 34 121 88 127 130C131.5 161.5 135 193 158 193C181 193 181 130 181 50A27.5 27.5 0 0 1 236 50C236 160 212 236 157 236C100 236 97 180 93.5 125C91.6 95 92 63 73 63C50 63 37.5 110 37.5 194A8.5 8.5 0 0 1 20.5 194Z"/>
+    </group>
+</vector>
