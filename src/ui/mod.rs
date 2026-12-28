@@ -1888,7 +1888,7 @@ impl Ui {
         let app = self.app.clone();
         let progress = percents(|ui, p| Update::get(&ui.window).set_progress(p));
         spawn(
-            move || update::install(&app.http, &r, progress),
+            move || update::install(&app.http, &r, &app.paths.data, progress),
             |ui, done| {
                 let u = Update::get(&ui.window);
                 u.set_loading(false);

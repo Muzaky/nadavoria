@@ -111,6 +111,9 @@ def main():
 
     with zipfile.ZipFile(work / 'base.apk', 'a') as apk:
         apk.write(work / 'dex/classes.dex', 'classes.dex', zipfile.ZIP_DEFLATED)
+        # The licences, which the installer puts beside the program on Windows.
+        for text in ('LICENSE', 'THIRD-PARTY-NOTICES.txt'):
+            apk.write(ROOT / text, f'assets/{text}', zipfile.ZIP_DEFLATED)
         if so:
             # Stored, and aligned below, so that Android maps it straight out of the APK.
             apk.write(so, f'lib/{abi}/libnadavoria.so', zipfile.ZIP_STORED)

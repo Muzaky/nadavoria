@@ -37,6 +37,11 @@ pub fn forget(site: Site, data: &Path) -> bool {
     !folder.exists()
 }
 
+/// Hands a downloaded APK to Android, which asks the user and installs it.
+pub fn install(_apk: &Path) -> Result<()> {
+    not_yet()
+}
+
 /// Shows a page or a folder in the program that is for it.
 pub fn open(_what: &str) -> io::Result<()> {
     Err(io::Error::other(NOT_YET))
