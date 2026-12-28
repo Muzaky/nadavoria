@@ -3,27 +3,22 @@
 use std::{sync::Arc, time::Duration};
 
 use nadavoria::{
-    account::Account,
+    app,
     cache::Cache,
     catalog::{Catalog, SignedOut},
     engine::{Cmd, Engine, Event, Sound, cpal_output},
     error::{Error, Result},
-    fallback::{self, YtDlp},
     formats::Quality,
     innertube::InnerTube,
     log, lyrics,
-    matching::Matcher,
     model::{Filter, Item, Track},
-    net::{Http, Origins, usable_proxy},
-    pack,
-    player::Player,
+    net::{Http, Origins},
+    os, pack,
     resolver::Resolver,
     romaji::{self, Reader},
     selftest, signin,
-    spotify::{self, Spotify},
-    store::{Paths, Settings, read_json},
-    ui::{self, App, scene, shell},
-    update,
+    store::Paths,
+    ui::{self, scene, shell},
 };
 
 #[link(name = "kernel32")]
@@ -130,7 +125,7 @@ fn main() {
         std::process::exit(if signin::window().is_ok() { 0 } else { 1 });
     }
     if args.first().map(String::as_str) == Some("--spotify-sign-in") {
-        std::process::exit(if spotify::window().is_ok() { 0 } else { 1 });
+        std::process::exit(if os::spotify_window().is_ok() { 0 } else { 1 });
     }
     if let [flag, process] = &args[..]
         && flag == "--after"
@@ -149,44 +144,5 @@ fn window() -> Result<()> {
     if std::env::var_os("NADA_DATA").is_none() && !shell::first_instance(ui::show_window) {
         return Ok(());
     }
-    let paths = Paths::from_env();
-    std::fs::create_dir_all(&paths.data)?;
-    log::init(&paths.data.join("nadavoria.log"));
-    update::tidy();
-    let settings: Settings = read_json(&paths.settings());
-    let (proxy, proxy_note) = usable_proxy(&settings.proxy);
-    let http = Arc::new(Http::new(proxy)?);
-    let yt = Arc::new(InnerTube::new(Http::new(proxy)?, Origins::default()));
-    let account = Arc::new(Account::open(yt.clone(), paths.session.clone()));
-    let resolver = Arc::new(Resolver::new(yt.clone(), settings.quality));
-    if let Some(found) = YtDlp::find(proxy) {
-        let _ = resolver.ytdlp.set(found);
-    }
-    let (r, h, p) = (resolver.clone(), http.clone(), proxy.map(String::from));
-    std::thread::spawn(move || fallback::keep(&h, p.as_deref(), &r.ytdlp));
-    let limit = u64::from(settings.cache_limit_mb) << 20;
-    let (cache, cache_note) = Cache::open_or(settings.cache_dir.as_deref(), &paths.cache, limit)?;
-    let player = Player::new(
-        cache.clone(),
-        resolver.clone(),
-        account.clone(),
-        cpal_output(),
-        read_json(&paths.state()),
-        Box::new(ui::player_changed),
-    );
-    if let Some(note) = proxy_note.map(String::from).or(cache_note) {
-        player.say(&note);
-    }
-    let catalog = Catalog::new(yt.clone(), account.clone());
-    let ask = Catalog::new(yt.clone(), Arc::new(SignedOut));
-    let search = move |q: &str| {
-        let song = |i| if let Item::Track(t) = i { Some(t) } else { None };
-        Ok(ask.search(q, Filter::Songs)?.into_iter().filter_map(song).collect())
-    };
-    let matcher = Arc::new(Matcher::open(paths.data.join("matches.json"), Box::new(search)));
-    let finder = matcher.clone();
-    let _ = player.finder.set(Box::new(move |t| finder.find(t)));
-    let spotify = Spotify::open(&paths.data);
-    let settings = settings.into();
-    ui::run(Arc::new(App { player, catalog, cache, account, spotify, matcher, resolver, http, yt, settings, paths }))
+    app::start(Paths::from_env())
 }

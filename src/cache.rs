@@ -5,7 +5,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom},
-    os::windows::fs::FileExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, Weak,
@@ -26,6 +25,26 @@ use crate::{
     resolver::{Resolved, Resolver, Stream},
     store::{read_json, write_json},
 };
+
+#[cfg(windows)]
+fn read_from(f: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(f, buf, at)
+}
+
+#[cfg(windows)]
+fn write_to(f: &File, bytes: &[u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_write(f, bytes, at)
+}
+
+#[cfg(unix)]
+fn read_from(f: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(f, buf, at)
+}
+
+#[cfg(unix)]
+fn write_to(f: &File, bytes: &[u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::write_at(f, bytes, at)
+}
 
 pub const CHUNK: u64 = 256 * 1024;
 /// How long a download goes on trying without getting a byte.
@@ -185,7 +204,7 @@ impl TrackFile {
         drop(s);
         let end = ((chunk + 1) * CHUNK).min(self.size);
         let n = buf.len().min((end - pos) as usize);
-        self.file.seek_read(&mut buf[..n], pos)
+        read_from(&self.file, &mut buf[..n], pos)
     }
 
     /// Reads the file, waiting for what is not there yet. `cancel` ends a wait.
@@ -574,7 +593,7 @@ fn download(file: Weak<TrackFile>, cache: Weak<Cache>, r: Arc<Resolver>, mut str
                 let Some(f) = file.upgrade() else { return };
                 let mut at = 0;
                 while at < bytes.len() {
-                    match f.file.seek_write(&bytes[at..], start + at as u64) {
+                    match write_to(&f.file, &bytes[at..], start + at as u64) {
                         Ok(n) if n > 0 => at += n,
                         _ => return give_up("The cache folder could not be written".into()),
                     }
