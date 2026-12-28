@@ -1,6 +1,8 @@
 //! Japanese lyrics in Latin letters: a dictionary says how the words are read.
 
-use std::{fs, io::Read, os::windows::process::CommandExt, path::Path, process::Command};
+use std::{fs, io::Read, path::Path};
+#[cfg(windows)]
+use std::{os::windows::process::CommandExt, process::Command};
 
 use lindera::{dictionary::load_fs_dictionary, mode::Mode, segmenter::Segmenter};
 
@@ -14,6 +16,7 @@ use crate::{
 const DICTIONARY: &str = "https://github.com/lindera/lindera/releases/download/v7.4.3/lindera-ipadic-7.4.3.zip";
 const SIZE: u64 = 10_519_913;
 const SHA256: &str = "645f711b3e5f17deae814ffe64acbdb333b730122e5c1782d61d9c20eeccbc30";
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Hepburn. What is small comes after another kana, see `latin`.
@@ -43,8 +46,9 @@ fn is_kana(c: char) -> bool {
 }
 
 /// Whether a song is. Chinese lyrics have no kana, but for a の now and then.
+/// Never on a system that cannot unpack the dictionary, so that Romaji is not offered there.
 pub fn is_japanese<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
-    lines.filter(|l| l.chars().any(|c| is_kana(c) && c != 'の')).nth(1).is_some()
+    cfg!(windows) && lines.filter(|l| l.chars().any(|c| is_kana(c) && c != 'の')).nth(1).is_some()
 }
 
 fn is_read(c: char) -> bool {
@@ -187,6 +191,7 @@ fn join(words: &[Word]) -> String {
     out.iter().map(|w| latin(w)).collect::<Vec<_>>().join(" ")
 }
 
+#[cfg(windows)]
 /// Unpacks the dictionary beside its place and moves it there, so that it is never there in part.
 fn put(zip: &[u8], dir: &Path) -> Result<()> {
     let (packed, new) = (dir.with_extension("zip"), dir.with_extension("new"));
@@ -213,6 +218,12 @@ fn put(zip: &[u8], dir: &Path) -> Result<()> {
     let _ = fs::remove_file(&packed);
     let _ = fs::remove_dir_all(&new);
     done
+}
+
+// Only Windows comes with a program that unpacks it; `is_japanese` says no elsewhere.
+#[cfg(not(windows))]
+fn put(_zip: &[u8], _dir: &Path) -> Result<()> {
+    Err(Error::Refused("Not on this device yet.".into()))
 }
 
 /// Reads Japanese. The dictionary stays on the disk; Windows brings in what is looked up.

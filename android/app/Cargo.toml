@@ -1,0 +1,16 @@
+# The app as a library that Android loads.
+[package]
+name = "nadavoria-android"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "nadavoria"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+app = { package = "nadavoria", path = "../.." }
+slint = { version = "1.19.1", default-features = false, features = ["backend-android-activity-06"] }

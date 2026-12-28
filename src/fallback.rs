@@ -3,7 +3,6 @@
 use std::{
     fs,
     io::{Read, Write},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{OnceLock, mpsc::channel},
@@ -27,7 +26,6 @@ const OURS: &str = "nadavoria-yt-dlp.exe";
 /// How old our copy gets before a newer one is looked for, and how often its age is looked at.
 const STALE: Duration = Duration::from_secs(7 * 24 * 3600);
 const LOOK: Duration = Duration::from_secs(6 * 3600);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The longest wait for YouTube to serve what yt-dlp found.
 const MAX_WAIT: u64 = 30;
 /// Refusals in a row before the player API rests, and for how many seconds at first and at most.
@@ -158,14 +156,18 @@ pub fn wait(available_at: u64, now: u64) -> Duration {
 }
 
 /// What the program prints. It is ended, with those it started, when it takes longer than `budget`.
+/// A program that gets no console window of its own.
+fn program(name: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut c = Command::new(name);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    c
+}
+
 fn run(exe: &Path, args: &[String], budget: Duration) -> Result<Vec<u8>> {
-    let mut child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()?;
+    let mut child =
+        program(exe).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut out = child.stdout.take().expect("piped");
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -174,12 +176,7 @@ fn run(exe: &Path, args: &[String], budget: Duration) -> Result<Vec<u8>> {
     });
     let Ok(all) = rx.recv_timeout(budget) else {
         let tree = ["/PID", &child.id().to_string(), "/T", "/F"].map(String::from);
-        let _ = Command::new("taskkill")
-            .args(tree)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        let _ = program("taskkill").args(tree).stdout(Stdio::null()).stderr(Stdio::null()).status();
         let _ = child.kill();
         let _ = child.wait();
         return Err(Error::Refused("yt-dlp took too long".into()));
