@@ -573,8 +573,9 @@ impl AndroidWindowAdapter {
                     self.show_cursor_handles.set(false);
                     // remove the pre_edit
                     let event = if let Some(r) = state.compose_region {
-                        let adjust =
-                            |pos| if pos > r.start { pos - r.start + r.end } else { pos } as i32;
+                        // Nadavoria: Slint puts the word in progress at the cursor, which so belongs where that
+                        // word starts; the cursor within the word goes along with it.
+                        let within = |pos: usize| (pos.clamp(r.start, r.end) - r.start) as i32;
                         let mut key_event = KeyEvent::default();
                         key_event.text = i_slint_core::format!(
                             "{}{}",
@@ -585,10 +586,12 @@ impl AndroidWindowAdapter {
                         InternalKeyEvent {
                             event_type: KeyEventType::UpdateComposition,
                             preedit_text: state.text[r.start..r.end].into(),
-                            preedit_selection: Some(0..(r.end - r.start) as i32),
+                            preedit_selection: Some(
+                                within(state.selection.start)..within(state.selection.end),
+                            ),
                             replacement_range: Some(i32::MIN..i32::MAX),
-                            cursor_position: Some(adjust(state.selection.end)),
-                            anchor_position: Some(adjust(state.selection.start)),
+                            cursor_position: Some(r.start as i32),
+                            anchor_position: Some(r.start as i32),
                             key_event,
                             ..Default::default()
                         }

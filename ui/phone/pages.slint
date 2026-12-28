@@ -18,8 +18,14 @@ component SearchBar inherits VerticalLayout {
         running: root.typing;
         triggered => {
             root.typing = false;
-            if (Page.nav == Nav.search) { Backend.search(Page.query); }
+            if (Page.nav == Nav.search) { Backend.search(input.text + root.composing); }
         }
+    }
+    // A phone's keyboard keeps each word to itself until the next begins; it counts at once here.
+    property <string> composing: input.preedit-text;
+    changed composing => {
+        root.typing = true;
+        pause.restart();
     }
     // An empty search is for typing into.
     property <bool> shown: Page.nav == Nav.search;
@@ -61,12 +67,12 @@ component SearchBar inherits VerticalLayout {
                     pause.restart();
                 }
                 accepted => {
+                    self.clear-focus();
                     root.typing = false;
                     Backend.search(self.text);
-                    self.clear-focus();
                 }
             }
-            if input.text == "" && input.preedit-text == "": Text {
+            if input.text == "" && root.composing == "": Text {
                 x: 44px;
                 width: parent.width - 56px;
                 text: "Search YouTube Music";
@@ -76,12 +82,13 @@ component SearchBar inherits VerticalLayout {
                 overflow: elide;
                 accessible-role: none;
             }
-            if input.text != "": Round {
+            if input.text != "" || root.composing != "": Round {
                 x: parent.width - self.width;
                 sign: Sign.close;
                 ink: Theme.dim;
                 label: "Clear";
                 clicked => {
+                    input.clear-focus();
                     input.text = "";
                     input.focus();
                     root.typing = false;

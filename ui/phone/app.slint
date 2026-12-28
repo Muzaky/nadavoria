@@ -27,6 +27,9 @@ export component AppWindow inherits Window {
             accept
         }
         screens := Screens {
+            // Held sideways, a phone has its buttons or its camera at a side.
+            x: root.safe-area-insets.left;
+            width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
             head: root.safe-area-insets.top;
             foot: root.safe-area-insets.bottom;
             keyboard: root.virtual-keyboard-size.height;
