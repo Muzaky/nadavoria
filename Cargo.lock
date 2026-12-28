@@ -3054,6 +3054,7 @@ dependencies = [
  "tempfile",
  "tiny-skia 0.12.0",
  "tiny_http",
+ "unicode-normalization",
  "ureq",
  "webview2-com",
  "windows",

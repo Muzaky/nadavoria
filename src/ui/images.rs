@@ -164,6 +164,8 @@ fn picture(http: &Http, url: &str) -> Option<Vec<u8>> {
 pub fn sized(url: &str, px: u32) -> String {
     match url.rsplit_once('=') {
         Some((base, _)) if host(url).ends_with(".googleusercontent.com") => format!("{base}=w{px}-h{px}-l90-rj"),
+        // Spotify's covers of songs have a number for each size: 300 and 640 pixels.
+        _ if px > 300 => url.replace("/image/ab67616d00001e02", "/image/ab67616d0000b273"),
         _ => url.into(),
     }
 }

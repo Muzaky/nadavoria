@@ -1,4 +1,5 @@
 pub mod account;
+pub mod browser;
 pub mod cache;
 pub mod catalog;
 pub mod decode;
@@ -11,6 +12,7 @@ pub mod innertube;
 pub mod live;
 pub mod log;
 pub mod lyrics;
+pub mod matching;
 pub mod model;
 pub mod net;
 pub mod pack;
@@ -22,6 +24,7 @@ pub mod romaji;
 pub mod selftest;
 pub mod shop;
 pub mod signin;
+pub mod spotify;
 pub mod store;
 #[cfg(test)]
 #[allow(dead_code)]

@@ -127,7 +127,7 @@ impl Ui {
     pub(super) fn show_heart(self: &Rc<Self>, id: &str) {
         let account = &self.app.account;
         Now::get(&self.window).set_heart(account.signed_in() && self.likes.borrow().has(id));
-        if !account.signed_in() || !self.likes.borrow_mut().wants(id) {
+        if !account.signed_in() || crate::spotify::is_theirs(id) || !self.likes.borrow_mut().wants(id) {
             return;
         }
         let (app, who, id) = (self.app.clone(), account.profile(), id.to_string());
@@ -169,8 +169,10 @@ impl Ui {
     /// Likes what plays, or takes that back.
     pub(super) fn heart(self: &Rc<Self>) {
         if let Some(t) = self.app.player.snapshot().track {
-            let on = !self.likes.borrow().has(&t.video_id);
-            self.like(t, on);
+            self.matched(t, |ui, t| {
+                let on = !ui.likes.borrow().has(&t.video_id);
+                ui.like(t, on);
+            });
         }
     }
 
@@ -510,7 +512,7 @@ mod tests {
         let strip = |b: &Block| if let Items::Strip(s) = &b.items { ids(&s.items) } else { vec![] };
         assert_eq!((strip(&h[0]), strip(&h[1])), (vec!["LM".into(), "P2".into(), "P1".into()], vec!["M".to_string()]));
         assert_eq!(ids(&h[0].more.as_ref().unwrap().items).len(), 3);
-        let mut l = library_sections(true, &[], &[]);
+        let mut l = library_sections(true, false, &[], &[]);
         renew_lists(&mut l, &[card("P2")]);
         let Items::Cards(c) = &l[1].items else { panic!() };
         assert_eq!(c.iter().map(|c| &*c.id).collect::<Vec<_>>(), ["LM", "P2"]);

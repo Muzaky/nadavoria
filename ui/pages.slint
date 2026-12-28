@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
-import { Button, Chip, Cover, Field, Icon, Link, Scroll, Swap, Title } from "controls.slint";
-import { Backend, Nav, Now, Page, Phase, Words } from "state.slint";
+import { Button, Chip, Cover, Field, Icon, Link, Mark, Scroll, Swap, Title } from "controls.slint";
+import { Backend, Nav, Now, Page, Phase, Prefs, Words } from "state.slint";
 import { RowView } from "tracklist.slint";
 import { SettingsView } from "settings.slint";
 import { LyricsView, Timing } from "nowplaying.slint";
@@ -59,6 +59,17 @@ component Mine inherits HorizontalLayout {
     Chip { text: "History"; on: Page.nav == Nav.history; clicked => { Backend.go(Nav.history); } }
 }
 
+// Whose music shows.
+component Whose inherits HorizontalLayout {
+    alignment: start;
+    spacing: 6px;
+    for name[i] in ["All", "YouTube", "Spotify"]: Chip {
+        text: name;
+        on: Prefs.shows == i;
+        clicked => { Backend.show(i); }
+    }
+}
+
 component PlayButtons inherits HorizontalLayout {
     alignment: start;
     spacing: 8px;
@@ -100,6 +111,12 @@ component Notice inherits VerticalLayout {
     in property <string> text;
     alignment: start;
     spacing: 14px;
+    // Spotify's mark in its place.
+    in property <bool> spotify;
+    if root.spotify: HorizontalLayout {
+        alignment: center;
+        Mark { spotify: true; size: 40px; }
+    }
     if root.icon != "": Icon { text: root.icon; font-size: 32px; color: Theme.dim; }
     Text {
         text: root.text;
@@ -185,11 +202,16 @@ export component Content inherits Rectangle {
                 spacing: self.size * -0.022;
                 lines: 2;
             }
-            Link {
-                text: Now.artist;
-                size: Theme.text-size + 2px;
-                enabled: Now.has-artist && about.shows;
-                clicked => { Backend.open-artist(); }
+            HorizontalLayout {
+                spacing: 8px;
+                if Now.any: Mark { spotify: Now.spotify; size: Theme.text-size + 2px; }
+                Link {
+                    horizontal-stretch: 1;
+                    text: Now.artist;
+                    size: Theme.text-size + 2px;
+                    enabled: Now.has-artist && about.shows;
+                    clicked => { Backend.open-artist(); }
+                }
             }
         }
     }
@@ -258,12 +280,17 @@ export component Content inherits Rectangle {
             alignment: start;
             spacing: 6px;
             Title { text: Page.title; font-size: root.large(self.text); letter-spacing: self.font-size * -0.022; wrap: word-wrap; max-height: self.font-size * 2.72; }
-            Text {
-                text: Page.subtitle;
-                color: Theme.dim;
-                font-size: Theme.text-size;
-                overflow: elide;
-                accessible-role: AccessibleRole.text;
+            HorizontalLayout {
+                spacing: 8px;
+                Mark { spotify: Page.spotify; size: Theme.text-size; }
+                Text {
+                    horizontal-stretch: 1;
+                    text: Page.subtitle;
+                    color: Theme.dim;
+                    font-size: Theme.text-size;
+                    overflow: elide;
+                    accessible-role: AccessibleRole.text;
+                }
             }
             if Page.has-tracks: PlayButtons { padding-top: 12px; }
         }
@@ -273,9 +300,9 @@ export component Content inherits Rectangle {
     list := Scroll {
         property <length> wide: root.width - root.list-x - root.margin;
         property <bool> mine: Page.nav == Nav.library || Page.nav == Nav.history;
-        property <bool> sided: self.mine || (Page.nav == Nav.queue && Now.any);
+        property <bool> sided: self.mine || Page.nav == Nav.home || (Page.nav == Nav.queue && Now.any);
         property <length> sides-y: root.split ? root.top : root.top + Theme.title-size * 1.36 + 8px;
-        property <length> begins: self.sided ? self.sides-y + sides.preferred-height + 10px
+        property <length> begins: self.sided ? self.sides-y + sides.preferred-height + (Page.nav == Nav.home ? -4px : 10px)
             : root.split ? root.top - 8px
             : Page.nav == Nav.search ? root.top + bar.preferred-height + 16px
             : Page.nav == Nav.page ? root.top + 184px
@@ -308,8 +335,18 @@ export component Content inherits Rectangle {
                 width: parent.width;
                 visible: Page.nav == Nav.search;
             }
-            if list.sided && !list.mine: Sides { x: 0; y: list.sides-y; }
+            if Page.nav == Nav.queue && list.sided: Sides { x: 0; y: list.sides-y; }
             if list.mine: Mine { x: 0; y: list.sides-y; }
+            if Page.nav == Nav.home: Whose { x: 0; y: list.sides-y; }
+            if Page.nav == Nav.library: Whose { x: list.wide - self.width; y: list.sides-y; width: self.preferred-width; }
+            if Page.nav == Nav.home && Page.waits-for-spotify: Text {
+                x: list.wide - self.width;
+                y: list.sides-y + (sides.preferred-height - self.height) / 2;
+                text: "Loading Spotify…";
+                color: Theme.dim;
+                font-size: Theme.small-size;
+                accessible-role: AccessibleRole.text;
+            }
             if !root.split && Page.nav != Nav.search && Page.nav != Nav.page: Title {
                 x: 0;
                 y: root.top;
@@ -328,7 +365,11 @@ export component Content inherits Rectangle {
                     spacing: 6px;
                     horizontal-stretch: 1;
                     Title { text: Page.title; font-size: Theme.title-size * 0.85; wrap: word-wrap; max-height: self.font-size * 2.72; }
-                    Text { text: Page.subtitle; color: Theme.dim; font-size: Theme.text-size; overflow: elide; accessible-role: AccessibleRole.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Mark { spotify: Page.spotify; size: Theme.text-size; }
+                        Text { horizontal-stretch: 1; text: Page.subtitle; color: Theme.dim; font-size: Theme.text-size; overflow: elide; accessible-role: AccessibleRole.text; }
+                    }
                     if Page.has-tracks: PlayButtons { padding-top: 8px; }
                 }
             }
@@ -360,8 +401,9 @@ export component Content inherits Rectangle {
                 y: max(list.begins + 20px, (list.height - Theme.covered) * 0.42);
                 width: list.wide;
                 opacity: root.arrive;
-                text: Page.nothing;
-                if Page.nav == Nav.queue || Page.nav == Nav.library: HorizontalLayout {
+                property <bool> waits: Page.nav == Nav.library && Page.library-waits;
+                text: self.waits ? "Loading your Spotify library…" : Page.nothing;
+                if Page.nav == Nav.queue || (Page.nav == Nav.library && !Page.library-waits): HorizontalLayout {
                     alignment: center;
                     Button { text: "Find music"; primary: true; clicked => { Backend.go(Nav.search); } }
                 }
@@ -375,13 +417,23 @@ export component Content inherits Rectangle {
                 y: max(list.begins + 20px, (list.height - Theme.covered) * 0.36);
                 width: list.wide;
                 opacity: root.arrive;
-                icon: "\u{E7BA}";
-                text: Page.problem;
+                icon: Page.join == 0 ? "\u{E7BA}" : "";
+                spotify: Page.join == 2;
+                text: Page.join == 2 && Prefs.spotify-busy ? "Finish signing in in the window that opened. Close it to cancel." : Page.problem;
+                if Page.join == 2: HorizontalLayout {
+                    alignment: center;
+                    Button {
+                        text: Prefs.spotify-busy ? "Signing in…" : "Sign in to Spotify";
+                        primary: true;
+                        enabled: !Prefs.spotify-busy;
+                        clicked => { Backend.sign-in-spotify(); }
+                    }
+                }
                 if Page.can-retry: HorizontalLayout {
                     alignment: center;
                     Button { text: "Retry"; primary: true; clicked => { Backend.retry(); } }
                 }
-                if !Page.can-retry && Page.nav == Nav.history: HorizontalLayout {
+                if Page.join == 1: HorizontalLayout {
                     alignment: center;
                     Button { text: "Sign in"; primary: true; clicked => { Backend.go(Nav.settings); } }
                 }

@@ -172,3 +172,100 @@ fn japanese_is_read() {
         assert!(!dir.exists(), "the next try gets it anew");
     }
 }
+
+/// Spotify's own web player, asked without a browser. Signed out, its home sections still arrive.
+#[test]
+fn spotify_answers_without_a_browser() {
+    use nadavoria::spotify::{
+        Library,
+        api::Api,
+        parse,
+    };
+    use serde_json::{Value, json};
+    if live().is_none() {
+        return;
+    }
+    let api = Api::new(Http::new(None).unwrap(), None);
+    let gql = |op: &str, vars: Value| api.gql(op, vars).unwrap();
+    let home = gql(
+        "home",
+        json!({
+            "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+            "timeZone": "UTC",
+            "sp_t": "",
+            "facet": "",
+            "sectionItemsLimit": 20,
+            "includeEpisodeContentRatingsV2": false,
+        }),
+    );
+    let sections = home.pointer("/home/sectionContainer/sections/items").and_then(Value::as_array);
+    assert!(sections.is_some_and(|s| !s.is_empty()), "home sections");
+    let id = "spotify:playlist:37i9dQZF1DX4o1oenSJRJd";
+    let playlist = |from: u32| {
+        parse::page(
+            CardKind::Playlist,
+            id,
+            from,
+            &gql(
+                "fetchPlaylist",
+                json!({"uri": id, "offset": from, "limit": 100, "enableWatchFeedEntrypoint": false}),
+            ),
+        )
+    };
+    let first = playlist(0).unwrap();
+    assert!(first.tracks.len() >= 50, "{} songs", first.tracks.len());
+    let at: u32 = first.more.as_deref().unwrap().rsplit_once('#').unwrap().1.parse().unwrap();
+    let rest = playlist(at).unwrap();
+    assert!(rest.tracks.len() >= 50 && rest.tracks[0] != first.tracks[0]);
+    assert!(rest.tracks.iter().all(|t| t.duration_s > 0 && t.thumb.starts_with("https://") && !t.artist.is_empty()));
+    let album = "spotify:album:4aawyAB9vmqN3uQ7FjRGTy";
+    let p = parse::page(
+        CardKind::Album,
+        album,
+        0,
+        &gql("getAlbum", json!({"uri": album, "locale": "", "offset": 0, "limit": 50})),
+    )
+    .unwrap();
+    assert!(p.tracks.len() > 10);
+    // More of an album: the app asks for the songs after the first page.
+    let at = 5u32;
+    let more = parse::page(
+        CardKind::Album,
+        album,
+        at,
+        &gql("queryAlbumTracks", json!({"uri": album, "locale": "", "offset": at, "limit": 50})),
+    )
+    .unwrap();
+    assert_eq!(more.tracks.len(), p.tracks.len() - at as usize);
+    assert_ne!(more.tracks[0].title, p.tracks[0].title);
+    let artist = "spotify:artist:06HL4z0CvFAxyc27GXpf02";
+    let p = parse::page(
+        CardKind::Artist,
+        artist,
+        0,
+        &gql("queryArtistOverview", json!({"uri": artist, "locale": ""})),
+    )
+    .unwrap();
+    assert!(p.tracks.len() >= 5 && p.shelves.len() >= 2);
+    assert_eq!(parse::library(&Value::Null, &mut Library::default()), (0, 0));
+    let catalog = Catalog::new(live().unwrap(), Arc::new(SignedOut));
+    let songs = move |q: &str| {
+        let track = |i| if let Item::Track(t) = i { Some(t) } else { None };
+        Ok(catalog.search(q, Filter::Songs)?.into_iter().filter_map(track).collect())
+    };
+    let d = tempfile::tempdir().unwrap();
+    let m = nadavoria::matching::Matcher::open(d.path().join("matches.json"), Box::new(songs));
+    let found = first.tracks.iter().take(10).filter(|t| {
+        let f = m.find(t);
+        println!(
+            "{} - {} ({} s): {:?}",
+            t.artist,
+            t.title,
+            t.duration_s,
+            f.as_ref().map(|f| (&f.video_id, f.duration_s))
+        );
+        f.is_ok()
+    });
+    // YouTube Music leaves others out of its answers each time.
+    assert!(found.count() >= 6);
+}

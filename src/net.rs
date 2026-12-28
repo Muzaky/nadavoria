@@ -111,6 +111,37 @@ impl Http {
         serde_json::from_slice(&bytes).map_err(|_| Error::Parse("not JSON"))
     }
 
+    /// POST JSON and hand back the status, any `Retry-After` in seconds and the body, so that a
+    /// caller can tell answers apart (Spotify's 401, 412 and 429) instead of only failing.
+    pub fn post_raw(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: &Value,
+        max: u64,
+    ) -> Result<(u16, Option<u64>, Vec<u8>)> {
+        let mut rq = self.agent.post(url).header("Content-Type", "application/json");
+        for (k, v) in headers {
+            rq = rq.header(*k, v);
+        }
+        let mut res = rq
+            .config()
+            .timeout_global(Some(Duration::from_secs(20)))
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .build()
+            .send(body.to_string())
+            .map_err(Error::net)?;
+        let status = res.status().as_u16();
+        let retry = res
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok());
+        let bytes = res.body_mut().with_config().limit(max).read_to_vec().map_err(Error::net)?;
+        Ok((status, retry, bytes))
+    }
+
     /// The answer's status and body, which fails past `max` bytes.
     pub fn get(&self, url: &str, headers: &[(&str, String)], max: u64) -> Result<(u16, Vec<u8>)> {
         self.get_within(Duration::from_secs(20), url, headers, max)

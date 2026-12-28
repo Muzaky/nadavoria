@@ -1,6 +1,6 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Button, Chip, Cover, Field, Icon, Link, Ring, Scroll, Switch, Title } from "controls.slint";
+import { Button, Chip, Cover, Field, Icon, Link, Mark, Ring, Scroll, Switch, Title } from "controls.slint";
 import { Backend, Have, Look, Offer, Prefs, Update } from "state.slint";
 
 component Heading inherits Title {
@@ -205,17 +205,17 @@ component AccountPart inherits VerticalLayout {
                     font-weight: 700;
                     accessible-role: none;
                 }
-                if !Prefs.signed-in: Icon { text: "\u{E77B}"; font-size: 22px; color: Theme.dim; }
+                if !Prefs.signed-in: Mark { x: 14px; width: 24px; spotify: false; size: 24px; }
             }
         }
         VerticalLayout {
             horizontal-stretch: 1;
             alignment: center;
             spacing: 2px;
-            Label { text: Prefs.signed-in ? Prefs.name : "Bring your library along"; overflow: elide; }
+            Label { text: Prefs.signed-in ? Prefs.name : "YouTube Music"; overflow: elide; }
             Note {
                 text: Prefs.busy && root.asks && !root.by-hand ? "Finish signing in in the window that opened. Close it to cancel."
-                    : Prefs.signed-in ? Prefs.handle
+                    : Prefs.signed-in ? "YouTube Music" + (Prefs.handle == "" ? "" : " · " + Prefs.handle)
                     : "Sign in with your Google account to see your YouTube Music playlists here and keep your history. Music plays without it, too.";
             }
         }
@@ -267,6 +267,64 @@ component AccountPart inherits VerticalLayout {
     }
 }
 
+component SpotifyPart inherits VerticalLayout {
+    property <bool> asks: !Prefs.spotify-in || Prefs.spotify-refused;
+    spacing: 14px;
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 52px;
+                height: 52px;
+                border-radius: 26px;
+                background: Prefs.spotify-in ? Theme.accent : Theme.text.with-alpha(0.1);
+                if Prefs.spotify-in: Text {
+                    text: Prefs.spotify-initial;
+                    color: Theme.on-accent;
+                    font-size: 22px;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+                if !Prefs.spotify-in: Mark { x: 14px; width: 24px; spotify: true; size: 24px; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Label { text: Prefs.spotify-in ? Prefs.spotify-name : "Spotify"; overflow: elide; }
+            Note {
+                text: Prefs.spotify-busy && root.asks ? "Finish signing in in the window that opened. Close it to cancel."
+                    : Prefs.spotify-refused ? "Spotify ended this sign-in. Please sign in again."
+                    : Prefs.spotify-in ? "Spotify · Its songs play from YouTube Music."
+                    : "Sign in to see your Spotify home, playlists and liked songs here. Their songs play from YouTube Music. Spotify does not offer or support this.";
+                bad: Prefs.spotify-refused && !Prefs.spotify-busy;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.asks: Button {
+                    text: Prefs.spotify-busy ? "Signing in…" : Prefs.spotify-in ? "Sign in again" : "Sign in";
+                    primary: true;
+                    enabled: !Prefs.spotify-busy;
+                    accessible-label: self.text + " to Spotify";
+                    clicked => { Backend.sign-in-spotify(); }
+                }
+                if Prefs.spotify-in: Button {
+                    text: "Sign out";
+                    enabled: !Prefs.spotify-busy;
+                    accessible-label: "Sign out of Spotify";
+                    clicked => { Backend.sign-out-spotify(); }
+                }
+            }
+        }
+    }
+    if Prefs.spotify-note != "": Note { text: Prefs.spotify-note; bad: true; }
+}
+
 export component SettingsView inherits Scroll {
     content-height: all.preferred-height;
     all := VerticalLayout {
@@ -285,6 +343,7 @@ export component SettingsView inherits Scroll {
             spacing: 24px;
             Title { text: "Settings"; }
             AccountPart { }
+            SpotifyPart { }
         }
 
         Section {

@@ -170,6 +170,41 @@ pub fn home(shelves: Vec<Shelf>, playlists: Option<Vec<Card>>) -> Vec<Block> {
         out.push(Shelf { title: "Your playlists".into(), items, covers: true, ..Shelf::default() });
     }
     out.extend(rest);
+    parts(out)
+}
+
+/// The same of Spotify.
+pub fn spotify_home(mut shelves: Vec<Shelf>, playlists: Vec<Card>) -> Vec<Block> {
+    if !playlists.is_empty() {
+        let items = playlists.into_iter().map(Item::Card).collect();
+        shelves.insert(0, Shelf { title: SPOTIFY_LISTS.into(), items, covers: true, ..Shelf::default() });
+    }
+    parts(shelves)
+}
+
+const SPOTIFY_LISTS: &str = "Your Spotify playlists";
+
+/// Two homes in one: what is the user's own of both, and then the others in turn, so that neither is
+/// buried under the other.
+pub fn both(a: Vec<Block>, b: Vec<Block>) -> Vec<Block> {
+    let own = |b: &Block| ["Listen again", "Your playlists", SPOTIFY_LISTS].contains(&&*b.title);
+    let (mut out, a): (Vec<Block>, Vec<Block>) = a.into_iter().partition(own);
+    let (theirs, b): (Vec<Block>, Vec<Block>) = b.into_iter().partition(own);
+    out.extend(theirs);
+    let (mut a, mut b) = (a.into_iter().peekable(), b.into_iter().peekable());
+    while a.peek().is_some() || b.peek().is_some() {
+        for from in [&mut a, &mut b] {
+            out.extend(from.next());
+            // One without a title belongs to the one before it.
+            while let Some(more) = from.next_if(|b| b.title.is_empty()) {
+                out.push(more);
+            }
+        }
+    }
+    out
+}
+
+fn parts(shelves: Vec<Shelf>) -> Vec<Block> {
     let part = |s: Shelf| {
         let mut b = covers(s.clone(), false);
         let cut = s.covers || s.more.is_some() || b.first().is_some_and(|b| b.tracks().len() > SHORT);
@@ -178,7 +213,7 @@ pub fn home(shelves: Vec<Shelf>, playlists: Option<Vec<Card>>) -> Vec<Block> {
         }
         b
     };
-    out.into_iter().flat_map(part).collect()
+    shelves.into_iter().flat_map(part).collect()
 }
 
 fn covers(s: Shelf, open: bool) -> Vec<Block> {
@@ -211,20 +246,37 @@ fn liked() -> Card {
     }
 }
 
-/// The library as far as this computer knows it; `Ui::load_library` asks YouTube for the rest.
-pub fn library_sections(signed_in: bool, entries: &[Entry], coming: &[Track]) -> Vec<Block> {
+/// Sections of the library that YouTube and Spotify fill.
+pub const THEIRS: [&str; 3] = ["Playlists", "Albums", "Artists"];
+pub const SPOTIFYS: [&str; 3] = ["Spotify playlists", "Spotify albums", "Spotify artists"];
+
+/// The library as far as this computer knows it; `Ui::load_library` asks YouTube and Spotify for the rest,
+/// if they are to show.
+pub fn library_sections(youtube: bool, spotify: bool, entries: &[Entry], coming: &[Track]) -> Vec<Block> {
     let kept = entries.iter().filter(|e| e.pinned && !coming.iter().any(|c| c.video_id == e.track.video_id));
     let downloads = coming.iter().cloned().chain(kept.map(|e| e.track.clone())).collect();
     let played = entries.iter().filter(|e| !e.pinned).take(MAX_PLAYED).map(|e| e.track.clone()).collect();
     let block = |title: &str, items| Block { title: title.into(), items, more: None };
     let mut out = vec![block("Downloads", Items::Tracks(downloads))];
-    if signed_in {
-        out.push(block("Playlists", Items::Cards(vec![liked()])));
-        out.push(block("Albums", Items::Cards(vec![])));
-        out.push(block("Artists", Items::Cards(vec![])));
+    let mut empty = |titles: [&str; 3]| out.extend(titles.map(|t| block(t, Items::Cards(vec![]))));
+    if youtube {
+        empty(THEIRS);
+    }
+    if spotify {
+        empty(SPOTIFYS);
+    }
+    if youtube {
+        out[1].items = Items::Cards(vec![liked()]);
     }
     out.push(block("Recently played", Items::Tracks(played)));
     out
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Join {
+    Nowhere,
+    YouTube,
+    Spotify,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -236,6 +288,8 @@ pub enum State {
     Failed {
         why: String,
         retry: bool,
+        /// Where somebody has to sign in for it.
+        join: Join,
     },
 }
 
@@ -373,7 +427,12 @@ impl Views {
             }
             Err(e) => {
                 v.blocks.clear();
-                v.state = State::Failed { why: e.to_string(), retry: e.retryable() };
+                let join = match e {
+                    Error::SignedOut | Error::SessionRejected => Join::YouTube,
+                    Error::NoSpotify => Join::Spotify,
+                    _ => Join::Nowhere,
+                };
+                v.state = State::Failed { why: e.to_string(), retry: e.retryable(), join };
             }
         }
         self.now().ticket == ticket
@@ -696,6 +755,27 @@ mod tests {
     }
 
     #[test]
+    fn two_homes_take_turns_after_what_is_the_users_own() {
+        let Items::Cards(c) = cards(1).items else { panic!() };
+        let shelf = |title: &str| Shelf {
+            title: title.into(),
+            items: vec![Item::Card(c[0].clone())],
+            covers: true,
+            ..Shelf::default()
+        };
+        let y = || home(["y1", "Listen again", "y2", "y3"].map(shelf).to_vec(), Some(c.clone()));
+        let s = || spotify_home(["s1", "s2"].map(shelf).to_vec(), c.clone());
+        let titles = |b: Vec<Block>| b.into_iter().map(|b| b.title).collect::<Vec<_>>();
+        let own = ["Listen again", "Your playlists", "Your Spotify playlists"];
+        assert_eq!(titles(both(y(), s())), [&own[..], &["y1", "s1", "y2", "s2", "y3"]].concat());
+        assert_eq!(titles(both(vec![], s())), ["Your Spotify playlists", "s1", "s2"]);
+        // A song and an album under one title stay together.
+        let mixed =
+            Shelf { items: vec![Item::Track(Track::default()), Item::Card(c[0].clone())], covers: false, ..shelf("m") };
+        assert_eq!(titles(both(home(vec![mixed], None), spotify_home(vec![shelf("s")], vec![]))), ["m", "", "s"]);
+    }
+
+    #[test]
     fn a_part_of_a_shelf_leads_to_all_of_it() {
         let t = |i: usize| Item::Track(Track { video_id: format!("{i}"), ..Track::default() });
         let shelf =
@@ -730,17 +810,20 @@ mod tests {
             b.iter().map(|b| (b.title.clone(), ids(b))).collect()
         };
         let row = |title: &str, ids: &[&str]| (title.to_string(), ids.iter().map(|s| s.to_string()).collect());
-        let out = library_sections(false, &entries, &coming);
+        let out = library_sections(false, false, &entries, &coming);
         let ours = [row("Downloads", &["coming", "kept"]), row("Recently played", &["new", "old"])];
         assert_eq!(show(&out), ours);
         let mut all = ours.to_vec();
         all.splice(1..1, [row("Playlists", &["LM"]), row("Albums", &[]), row("Artists", &[])]);
-        assert_eq!(show(&library_sections(true, &entries, &coming)), all);
+        assert_eq!(show(&library_sections(true, false, &entries, &coming)), all);
+        all.splice(4..4, SPOTIFYS.map(|t| row(t, &[])));
+        assert_eq!(show(&library_sections(true, true, &entries, &coming)), all);
+        assert_eq!(library_sections(false, true, &entries, &coming).len(), 5);
     }
 
     #[test]
     fn a_block_without_items_takes_no_room() {
-        let l = Layout::new(&library_sections(false, &[], &[]), 0.0, &SIZES);
+        let l = Layout::new(&library_sections(false, false, &[], &[]), 0.0, &SIZES);
         assert_eq!((l.rows.len(), l.height), (0, 0.0));
     }
 

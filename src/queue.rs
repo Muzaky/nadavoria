@@ -70,6 +70,11 @@ impl Queue {
         }
     }
 
+    /// Puts `t` in every place of the track `id`.
+    pub fn replace(&mut self, id: &str, t: &Track) {
+        self.items.iter_mut().filter(|old| old.video_id == id).for_each(|old| *old = t.clone());
+    }
+
     /// Puts a track right after the current one.
     pub fn play_next(&mut self, t: Track) {
         let (i, p) = match (self.current_index(), self.pos) {
