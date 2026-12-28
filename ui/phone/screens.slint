@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { Backend, Lists, Nav, Page, Phone } from "../state.slint";
 import { Frame } from "frame.slint";
 import { ListsSheet } from "lists.slint";
+import { LyricsView } from "lyrics.slint";
 import { Held, MenuSheet } from "menu.slint";
 import { PagesView } from "pages.slint";
 import { PlayerView } from "player.slint";
@@ -19,7 +20,7 @@ export component Screens inherits Rectangle {
     public function back() -> bool {
         if (Held.open) { Held.open = false; return true; }
         if (Lists.open) { Backend.close-lists(); return true; }
-        if (Phone.lyrics-open) { Phone.lyrics-open = false; return true; }
+        if (lyrics.back()) { return true; }
         if (Phone.player-open) { Phone.player-open = false; return true; }
         return false;
     }
@@ -36,6 +37,7 @@ export component Screens inherits Rectangle {
         if Page.nav == Nav.settings: SettingsView { head: root.head; }
     }
     PlayerView { head: root.head; foot: root.foot; }
+    lyrics := LyricsView { head: root.head; foot: root.foot; }
     MenuSheet { foot: root.foot; }
     ListsSheet { foot: root.floor; }
 }

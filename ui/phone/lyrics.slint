@@ -373,6 +373,13 @@ export component LyricsView inherits Rectangle {
     changed height => { root.paint(); }
     init => { root.paint(); }
 
+    // Closes the options, else the lyrics. False when they are not open.
+    public function back() -> bool {
+        if (!Phone.lyrics-open) { return false; }
+        if (root.options) { root.options = false; } else { Phone.lyrics-open = false; }
+        return true;
+    }
+
     if root.up: Rectangle {
         x: 0;
         y: root.off;
