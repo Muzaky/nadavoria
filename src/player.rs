@@ -27,6 +27,21 @@ const REJOIN_AFTER: f64 = 60.0;
 const AGAIN_AFTER: f64 = 10.0;
 /// Skips faster than this are one: only the last is looked up.
 const SKIP_PAUSE: Duration = Duration::from_millis(250);
+/// The sleep timer's fade, at the longest, and how often it goes down a step.
+const FADE: Duration = Duration::from_secs(20);
+const FADE_STEP: Duration = Duration::from_millis(250);
+/// The share of the volume that is left while ducked.
+const DUCKED: f32 = 0.3;
+
+/// When the music stops by itself.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Sleep {
+    #[default]
+    Off,
+    /// After this long, fading out; in a snapshot, what is left.
+    In(Duration),
+    EndOfTrack,
+}
 
 /// What the window shows.
 #[derive(Clone, Default)]
@@ -48,6 +63,7 @@ pub struct Snapshot {
     pub last: bool,
     /// Another number whenever the queue's items changed.
     pub queue_version: u64,
+    pub sleep: Sleep,
 }
 
 #[derive(PartialEq)]
@@ -79,6 +95,16 @@ struct Inner {
     position: f64,
     duration: f64,
     volume: f32,
+    /// The sleep timer's share of it: 1 except while it fades out.
+    fade: f32,
+    ducked: bool,
+    /// What the engine was told last.
+    told: f32,
+    sleep: Sleep,
+    /// When `Sleep::In` is over.
+    sleep_at: Instant,
+    /// Another number for each timer: the thread of an older one ends.
+    timer: u64,
     message: String,
     /// Numbers handed out, and the one that plays.
     numbers: u64,
@@ -155,6 +181,12 @@ impl Player {
                 position: saved.position_s.max(0.0),
                 duration,
                 volume,
+                fade: 1.0,
+                ducked: false,
+                told: volume,
+                sleep: Sleep::Off,
+                sleep_at: Instant::now(),
+                timer: 0,
                 message: String::new(),
                 numbers: 0,
                 generation: 0,
@@ -197,6 +229,10 @@ impl Player {
             live: i.live,
             last: i.queue.peek_next().is_none(),
             queue_version: i.queue_version,
+            sleep: match i.sleep {
+                Sleep::In(_) => Sleep::In(i.sleep_at.saturating_duration_since(Instant::now())),
+                s => s,
+            },
         }
     }
 
@@ -290,31 +326,126 @@ impl Player {
     }
 
     pub fn toggle(&self) {
-        self.act(|i| {
-            if i.playing {
-                if i.live {
-                    self.stop(i);
-                    i.position = 0.0;
-                } else {
-                    i.playing = false;
-                    self.engine.send(Cmd::Pause);
+        self.act(|i| if i.playing { self.halt(i) } else { self.resume(i) });
+    }
+
+    fn halt(&self, i: &mut Inner) {
+        if i.live {
+            self.stop(i);
+            i.position = 0.0;
+        } else {
+            i.playing = false;
+            self.engine.send(Cmd::Pause);
+        }
+    }
+
+    fn resume(&self, i: &mut Inner) {
+        match i.stage {
+            Stage::Loaded => {
+                i.playing = true;
+                self.engine.send(Cmd::Play);
+            }
+            // It starts once it is there.
+            Stage::Loading => i.playing = true,
+            Stage::Idle => {
+                if i.queue.current().is_some() || i.queue.advance(true).is_some() {
+                    self.start(i, i.position);
                 }
+            }
+        }
+    }
+
+    /// Nothing when it plays already.
+    pub fn play(&self) {
+        if !self.lock().playing {
+            self.act(|i| {
+                if !i.playing {
+                    self.resume(i);
+                }
+            });
+        }
+    }
+
+    /// Nothing when it does not play.
+    pub fn pause(&self) {
+        if self.lock().playing {
+            self.act(|i| {
+                if i.playing {
+                    self.halt(i);
+                }
+            });
+        }
+    }
+
+    /// Stops the music after a while, or takes that back.
+    pub fn set_sleep(&self, s: Sleep) {
+        let mut i = self.lock();
+        i.sleep = if s == Sleep::EndOfTrack && i.live { Sleep::Off } else { s };
+        i.timer += 1;
+        i.fade = 1.0;
+        self.tune(&mut i);
+        // The end of the song has nothing behind it; anything else does again.
+        self.plan(&mut i);
+        if let Sleep::In(d) = i.sleep {
+            i.sleep_at = Instant::now() + d;
+            let (me, timer, end) = (self.me.clone(), i.timer, i.sleep_at);
+            worker("sleep", move || Self::count_down(me, timer, end, FADE.min(d / 2)));
+        }
+        drop(i);
+        (self.changed)();
+    }
+
+    /// The thread of one `Sleep::In`: tells of each minute, fades out, pauses.
+    fn count_down(me: Weak<Player>, timer: u64, end: Instant, fade: Duration) {
+        const MINUTE: Duration = Duration::from_secs(60);
+        let minutes = |left: Duration| left.as_millis().div_ceil(MINUTE.as_millis()) as u32;
+        let mut shown = minutes(end.saturating_duration_since(Instant::now()));
+        loop {
+            let Some(p) = me.upgrade() else { return };
+            let mut i = p.lock();
+            if i.timer != timer {
                 return;
             }
-            match i.stage {
-                Stage::Loaded => {
-                    i.playing = true;
-                    self.engine.send(Cmd::Play);
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                if i.playing {
+                    p.halt(&mut i);
                 }
-                // It starts once it is there.
-                Stage::Loading => i.playing = true,
-                Stage::Idle => {
-                    if i.queue.current().is_some() || i.queue.advance(true).is_some() {
-                        self.start(i, i.position);
-                    }
-                }
+                (i.sleep, i.fade) = (Sleep::Off, 1.0);
+                p.tune(&mut i);
+                drop(i);
+                return (p.changed)();
             }
-        });
+            if left < fade {
+                i.fade = left.as_secs_f32() / fade.as_secs_f32();
+                p.tune(&mut i);
+            }
+            drop(i);
+            if minutes(left) != shown {
+                shown = minutes(left);
+                (p.changed)();
+            }
+            // Not held over the nap: the player may go.
+            drop(p);
+            let nap = if left > fade { (left - fade).min(left - MINUTE * (shown - 1)) } else { FADE_STEP.min(left) };
+            std::thread::sleep(nap);
+        }
+    }
+
+    /// Quieter for a while, as when a voice gives directions; the volume stays as it is set.
+    pub fn duck(&self, on: bool) {
+        let mut i = self.lock();
+        i.ducked = on;
+        self.tune(&mut i);
+    }
+
+    /// Tells the engine how loud to be, when that changed.
+    fn tune(&self, i: &mut Inner) {
+        let v = i.volume * i.fade * if i.ducked { DUCKED } else { 1.0 };
+        if v != i.told {
+            i.told = v;
+            self.engine.send(Cmd::Volume(v));
+        }
     }
 
     pub fn next(&self) {
@@ -354,8 +485,10 @@ impl Player {
     }
 
     pub fn set_volume(&self, v: f32) {
-        self.act(|i| i.volume = v.clamp(0.0, 1.0));
-        self.engine.send(Cmd::Volume(v));
+        self.act(|i| {
+            i.volume = v.clamp(0.0, 1.0);
+            self.tune(i);
+        });
     }
 
     pub fn set_shuffle(&self, on: bool) {
@@ -417,6 +550,9 @@ impl Player {
                     i.live = matches!(sound, Sound::Live(_));
                     if i.live {
                         (i.position, i.duration) = (0.0, 0.0);
+                        if i.sleep == Sleep::EndOfTrack {
+                            i.sleep = Sleep::Off;
+                        }
                     }
                     let at = Duration::try_from_secs_f64(i.position).unwrap_or_default();
                     me.engine.send(Cmd::Load { generation, track: sound, at, play: i.playing });
@@ -477,7 +613,7 @@ impl Player {
 
     /// Prepares the track that follows, as far as it is time for it.
     fn plan(&self, i: &mut Inner) {
-        let next = i.queue.peek_next().cloned();
+        let next = i.queue.peek_next().filter(|_| i.sleep != Sleep::EndOfTrack).cloned();
         if let Some(u) = &i.upcoming
             && next.as_ref().is_none_or(|n| n.video_id != u.id)
         {
@@ -525,6 +661,12 @@ impl Player {
         if generation <= i.generation || i.stage != Stage::Loaded {
             return generation == i.generation;
         }
+        // The engine had gone on already when the end of the song was chosen.
+        if i.sleep == Sleep::EndOfTrack {
+            self.song_over(i);
+            (self.changed)();
+            return false;
+        }
         let prepared = i.upcoming.take().filter(|u| u.generation == generation);
         if i.queue.advance(false).is_none() {
             self.stop(i);
@@ -538,6 +680,18 @@ impl Player {
         (i.position, i.heard, i.reported, i.again) = (0.0, 0.0, false, false);
         i.duration = i.queue.current().map_or(0.0, |t| t.duration_s as f64);
         true
+    }
+
+    /// On to the next track, when there is one; a sleep timer that waited for this stops there.
+    fn song_over(&self, i: &mut Inner) {
+        let more = i.queue.advance(false).is_some();
+        if more && i.sleep != Sleep::EndOfTrack {
+            return self.start(i, 0.0);
+        }
+        i.sleep = Sleep::Off;
+        self.stop(i);
+        i.position = 0.0;
+        i.duration = i.queue.current().map_or(0.0, |t| t.duration_s as f64);
     }
 
     fn on(&self, e: Event) {
@@ -578,12 +732,7 @@ impl Player {
                 if generation != i.generation {
                     return;
                 }
-                if i.queue.advance(false).is_some() {
-                    self.start(&mut i, 0.0);
-                } else {
-                    self.stop(&mut i);
-                    i.position = 0.0;
-                }
+                self.song_over(&mut i);
             }
             Event::Failed { generation, why, for_good } => {
                 if !self.current(&mut i, generation) {
@@ -1067,5 +1216,159 @@ mod tests {
         wait_for("what follows", || r.playing(C));
         r.p.set_repeat(Repeat::All);
         assert!(!r.p.snapshot().last, "it begins again instead");
+    }
+
+    fn told(r: &Rig) -> f32 {
+        r.p.lock().told
+    }
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-6
+    }
+    fn sleep(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    #[test]
+    fn a_timer_fades_and_pauses_and_keeps_the_volume() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.set_volume(0.8);
+        r.p.set_repeat(Repeat::One);
+        r.p.play_all(many("a"), 0);
+        wait_for("sound", || r.playing(A));
+        r.p.set_sleep(Sleep::In(Duration::from_secs(2)));
+        assert!(matches!(r.p.snapshot().sleep, Sleep::In(left) if left.as_secs_f64() > 1.5));
+        sleep(500);
+        assert!(near(told(&r), 0.8), "the fade is the last half of it");
+        wait_for("the fade", || told(&r) < 0.6);
+        assert_eq!((r.p.snapshot().volume, r.p.saved().volume), (0.8, 0.8));
+        wait_for("the end", || r.p.snapshot().sleep == Sleep::Off);
+        let s = r.p.snapshot();
+        assert!(!s.playing && near(s.volume, 0.8) && near(told(&r), 0.8));
+        wait_for("the card", || r.card.paused.load(Relaxed));
+        r.p.play();
+        wait_for("sound again", || r.playing(A));
+    }
+
+    #[test]
+    fn the_end_of_the_song_stops_before_the_next() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.play_all(many("abc"), 0);
+        r.p.set_sleep(Sleep::EndOfTrack);
+        wait_for("the end of the song", || !r.p.snapshot().playing);
+        let s = r.p.snapshot();
+        assert_eq!((r.now().as_str(), s.position_s, s.sleep), (B, 0.0, Sleep::Off));
+        assert!((r.heard() - 12.0).abs() < 0.1, "{}", r.heard());
+        // A manual next keeps it for that song.
+        r.p.set_sleep(Sleep::EndOfTrack);
+        r.p.next();
+        assert_eq!(r.p.snapshot().sleep, Sleep::EndOfTrack);
+        wait_for("the end of the third", || !r.p.snapshot().playing);
+        assert_eq!((r.now().as_str(), r.p.snapshot().sleep), (C, Sleep::Off));
+        assert!((r.heard() - 24.0).abs() < 0.1, "{}", r.heard());
+    }
+
+    #[test]
+    fn the_end_of_the_song_holds_though_the_next_is_in_the_engine() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.play_all(many("abc"), 0);
+        wait_for("sound", || r.playing(A));
+        // Just before the end and standing still, the next one's sound is behind this one's already.
+        r.p.pause();
+        r.p.seek(11.9);
+        r.p.lock().heard = 10.0;
+        r.p.reorder(|_| ());
+        wait_for("the next's bytes", || r.p.cache.has(B));
+        sleep(500);
+        r.p.set_sleep(Sleep::EndOfTrack);
+        r.p.play();
+        wait_for("the end of the song", || !r.p.snapshot().playing);
+        sleep(200);
+        let s = r.p.snapshot();
+        assert_eq!((r.now().as_str(), s.playing, s.position_s, s.sleep), (B, false, 0.0, Sleep::Off));
+        r.p.play();
+        wait_for("the next", || r.playing(B));
+    }
+
+    #[test]
+    fn a_live_stream_has_no_end_to_wait_for() {
+        let r = live_rig(|_| false);
+        r.p.set_sleep(Sleep::EndOfTrack);
+        r.p.play_all(many("a"), 0);
+        wait_for("sound", || r.playing(A));
+        assert_eq!(r.p.snapshot().sleep, Sleep::Off);
+        r.p.set_sleep(Sleep::EndOfTrack);
+        assert_eq!(r.p.snapshot().sleep, Sleep::Off);
+    }
+
+    #[test]
+    fn off_undoes_a_timer_and_its_fade() {
+        let r = rig(SavedState::default(), false, |_| None);
+        let full = r.p.snapshot().volume;
+        r.p.set_repeat(Repeat::One);
+        r.p.play_all(many("a"), 0);
+        r.p.set_sleep(Sleep::In(Duration::from_secs(2)));
+        wait_for("the fade", || told(&r) < 0.9 * full);
+        r.p.set_sleep(Sleep::Off);
+        assert!(near(told(&r), full));
+        sleep(1300);
+        assert!(r.p.snapshot().playing && near(told(&r), full));
+    }
+
+    #[test]
+    fn a_second_timer_replaces_the_first() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.set_repeat(Repeat::One);
+        r.p.play_all(many("a"), 0);
+        r.p.set_sleep(Sleep::In(Duration::from_millis(600)));
+        r.p.set_sleep(Sleep::In(Duration::from_secs(60)));
+        sleep(900);
+        let s = r.p.snapshot();
+        assert!(s.playing && matches!(s.sleep, Sleep::In(left) if left.as_secs() > 55));
+        // Changing tracks, seeking and pausing by hand leave it running.
+        r.p.pause();
+        r.p.seek(3.0);
+        r.p.play_all(many("b"), 0);
+        assert!(matches!(r.p.snapshot().sleep, Sleep::In(_)));
+    }
+
+    #[test]
+    fn a_timer_that_ends_while_paused_does_nothing() {
+        let mut saved = SavedState::default();
+        saved.queue.set(many("a"), 0);
+        let r = rig(saved, false, |_| None);
+        // One change as it starts, one a minute later, not more.
+        r.p.set_sleep(Sleep::In(Duration::from_millis(60_500)));
+        sleep(1200);
+        assert_eq!(r.changes.load(Relaxed), 2);
+        r.p.set_sleep(Sleep::In(Duration::from_millis(600)));
+        wait_for("the end", || r.p.snapshot().sleep == Sleep::Off);
+        sleep(100);
+        let s = r.p.snapshot();
+        assert!(!s.playing && s.message.is_empty() && near(told(&r), s.volume));
+        // And one as it was replaced, one as it ended.
+        assert_eq!(r.changes.load(Relaxed), 4);
+        assert_eq!(r.s.count("/"), 0);
+    }
+
+    #[test]
+    fn ducking_and_fading_leave_the_set_volume_alone() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.set_volume(0.5);
+        r.p.duck(true);
+        assert!(near(told(&r), 0.15));
+        assert_eq!((r.p.snapshot().volume, r.p.saved().volume), (0.5, 0.5));
+        r.p.set_repeat(Repeat::One);
+        r.p.play_all(many("a"), 0);
+        r.p.set_sleep(Sleep::In(Duration::from_secs(2)));
+        wait_for("the fade", || told(&r) < 0.14);
+        // The fade keeps its share of a volume set while it runs.
+        let share = told(&r) / 0.15;
+        r.p.set_volume(1.0);
+        assert!(told(&r) <= share * 0.3 + 1e-6 && told(&r) > 0.0, "{} of {share}", told(&r));
+        assert_eq!(r.p.snapshot().volume, 1.0);
+        r.p.duck(false);
+        assert!(told(&r) <= share + 1e-6);
+        wait_for("the end", || r.p.snapshot().sleep == Sleep::Off);
+        assert!(near(told(&r), 1.0) && r.p.saved().volume == 1.0);
     }
 }
