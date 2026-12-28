@@ -147,6 +147,8 @@ public final class PlayService extends Service {
     /** Locks while it plays; the headphone watch also while a call holds it. */
     @SuppressWarnings("deprecation") // the other Wi-Fi mode only holds while the screen is on
     private static void hold(Context c) {
+        // Called with the service and with the app: a receiver must be taken back by the one that gave it.
+        c = c.getApplicationContext();
         boolean active = active() && running != null;
         if (wake == null) {
             wake = c.getSystemService(PowerManager.class)
@@ -182,7 +184,9 @@ public final class PlayService extends Service {
         }
     }
 
-    private static boolean focus(Context c) {
+    private static boolean focus(Context from) {
+        // The listener and the session's callback outlive the service: they must not hold on to it.
+        Context c = from.getApplicationContext();
         if (focus == null) {
             focus = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(new AudioAttributes.Builder()
@@ -252,7 +256,8 @@ public final class PlayService extends Service {
         Bridge.action(what, ms);
     }
 
-    private static MediaSession session(Context c) {
+    private static MediaSession session(Context from) {
+        Context c = from.getApplicationContext();
         if (session == null) {
             session = new MediaSession(c, Bridge.TAG);
             session.setCallback(new MediaSession.Callback() {

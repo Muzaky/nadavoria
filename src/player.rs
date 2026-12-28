@@ -30,8 +30,8 @@ const SKIP_PAUSE: Duration = Duration::from_millis(250);
 /// The sleep timer's fade, at the longest, and how often it goes down a step.
 const FADE: Duration = Duration::from_secs(20);
 const FADE_STEP: Duration = Duration::from_millis(250);
-/// The share of the volume that is left while ducked.
-const DUCKED: f32 = 0.3;
+/// The share of the volume that is left while ducked. The engine squares it, so this is about a third as loud.
+const DUCKED: f32 = 0.55;
 
 /// When the music stops by itself.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
@@ -1364,7 +1364,7 @@ mod tests {
         // The fade keeps its share of a volume set while it runs.
         let share = told(&r) / 0.15;
         r.p.set_volume(1.0);
-        assert!(told(&r) <= share * 0.3 + 1e-6 && told(&r) > 0.0, "{} of {share}", told(&r));
+        assert!(told(&r) <= share * DUCKED + 1e-6 && told(&r) > 0.0, "{} of {share}", told(&r));
         assert_eq!(r.p.snapshot().volume, 1.0);
         r.p.duck(false);
         assert!(told(&r) <= share + 1e-6);

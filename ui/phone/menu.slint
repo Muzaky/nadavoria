@@ -1,0 +1,100 @@
+// The menu of a song that is held: the choices of the menu on Windows, the ones used most first and
+// those that remove something last.
+import { Theme } from "../theme.slint";
+import { Cover } from "../controls.slint";
+import { Backend, Do, Nav, Page, Prefs, Row, Saved } from "../state.slint";
+import { Bottom } from "bottom.slint";
+import { Glyph, Sign } from "icons.slint";
+
+// The row that was held.
+export global Held {
+    in-out property <bool> open;
+    in-out property <Row> row;
+}
+
+component Entry inherits Rectangle {
+    in property <Sign> sign;
+    in property <string> text;
+    in property <Do> what;
+    height: 52px;
+    background: touch.pressed ? Theme.pressed : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.choose(); }
+    // The sheet closes first: what is chosen may open another one.
+    function choose() {
+        Held.open = false;
+        Backend.act(root.what, Held.row.block, Held.row.index);
+    }
+    touch := TouchArea { clicked => { root.choose(); } }
+    Glyph { x: 20px; y: (parent.height - self.height) / 2; sign: root.sign; ink: Theme.text; }
+    Text {
+        x: 60px;
+        width: parent.width - 80px;
+        height: 100%;
+        text: root.text;
+        color: Theme.text;
+        font-size: Theme.text-size;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component MenuSheet inherits Rectangle {
+    in property <length> foot;
+    property <Row> song: Held.row;
+    property <bool> queued: Page.nav == Nav.queue;
+    property <bool> removes: root.queued || root.song.ours || root.song.saved == Saved.yes;
+    property <bool> shown: Held.open;
+    changed shown => { if (self.shown) { list.content-y = 0px; } }
+    // Nothing of it is in the way while it is shut.
+    visible: sheet.visible;
+
+    sheet := Bottom {
+        open <=> Held.open;
+        foot: root.foot;
+        Rectangle {
+            height: 72px;
+            Cover { x: 20px; y: 4px; width: 56px; height: 56px; url: root.song.thumb; }
+            VerticalLayout {
+                x: 88px;
+                y: 4px;
+                width: parent.width - 108px;
+                height: 56px;
+                alignment: center;
+                spacing: 4px;
+                Text { text: root.song.title; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; }
+                Text { text: root.song.artist; color: Theme.dim; font-size: Theme.small-size; overflow: elide; }
+            }
+        }
+        // As tall as its choices. On a screen too short for them they scroll, and half of one shows that.
+        list := Flickable {
+            property <length> room: root.height - 180px - root.foot;
+            height: choices.preferred-height <= self.room ? choices.preferred-height
+                : Math.floor((self.room - 32px) / 52px) * 52px + 32px;
+            content-height: choices.preferred-height;
+            choices := VerticalLayout {
+                alignment: start;
+                Entry { sign: Sign.play-next; text: "Play next"; what: Do.play-next; }
+                Entry { sign: Sign.queue; text: "Add to queue"; what: Do.append; }
+                if Prefs.signed-in && !root.song.heart: Entry { sign: Sign.heart; text: "Add to liked songs"; what: Do.like; }
+                if Prefs.signed-in && root.song.heart: Entry { sign: Sign.heart-full; text: "Remove from liked songs"; what: Do.unlike; }
+                if Prefs.signed-in: Entry { sign: Sign.playlist-add; text: "Add to playlist"; what: Do.to-playlist; }
+                if root.song.saved == Saved.no || root.song.saved == Saved.failed: Entry { sign: Sign.download; text: "Download"; what: Do.download; }
+                if root.song.saved == Saved.coming: Entry { sign: Sign.close; text: "Stop download"; what: Do.forget; }
+                if root.song.has-artist: Entry { sign: Sign.artist; text: "Go to artist"; what: Do.artist; }
+                if root.song.has-album: Entry { sign: Sign.album; text: "Go to album"; what: Do.album; }
+                Entry { sign: Sign.radio; text: "Start radio"; what: Do.radio; }
+                if root.song.spotify: Entry { sign: Sign.swap; text: "Wrong song? Try another"; what: Do.another; }
+                if root.removes: Rectangle {
+                    height: 9px;
+                    Rectangle { x: 20px; y: 4px; width: parent.width - 40px; height: 1px; background: Theme.text.with-alpha(0.12); }
+                }
+                if root.queued: Entry { sign: Sign.close; text: "Remove from queue"; what: Do.remove; }
+                if root.song.ours: Entry { sign: Sign.trash; text: "Remove from this playlist"; what: Do.take-out; }
+                if root.song.saved == Saved.yes: Entry { sign: Sign.trash; text: "Remove download"; what: Do.forget; }
+            }
+        }
+    }
+}
