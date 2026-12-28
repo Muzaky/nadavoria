@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.WindowManager;
 
 /**
  * All that Java and Rust say to each other. The natives are only ever called on the main thread, so
@@ -120,6 +121,20 @@ final class Bridge {
         MAIN.post(() -> {
             if (activity != null) {
                 activity.moveTaskToBack(true);
+            }
+        });
+    }
+
+    /** Keeps the screen on while true. A new activity is a new process, so nothing is kept here. */
+    static void awake(boolean on) {
+        MAIN.post(() -> {
+            if (activity == null) {
+                return;
+            }
+            if (on) {
+                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             }
         });
     }

@@ -21,8 +21,9 @@ public final class Install extends BroadcastReceiver {
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(c.getPackageName());
+        int id = -1;
         try {
-            int id = installer.createSession(params);
+            id = installer.createSession(params);
             try (PackageInstaller.Session session = installer.openSession(id)) {
                 try (InputStream in = new FileInputStream(apk);
                         OutputStream out = session.openWrite("base.apk", 0, -1)) {
@@ -40,6 +41,12 @@ public final class Install extends BroadcastReceiver {
             }
         } catch (IOException | RuntimeException e) {
             Log.w(Bridge.TAG, "the update could not be handed over", e);
+            try {
+                // Or the half-copied file stays with Android.
+                installer.abandonSession(id);
+            } catch (RuntimeException gone) {
+                // There was no session, or it is gone already.
+            }
             Bridge.MAIN.post(() -> failed(c));
         }
     }
