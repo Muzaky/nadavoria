@@ -1,7 +1,8 @@
 //! Newer versions of the app: asks GitHub for one, and puts it in the place of the running program.
 
+use std::fs;
 #[cfg(windows)]
-use std::{ffi::OsStr, fs, io::Write, os::windows::ffi::OsStrExt, path::Path};
+use std::{ffi::OsStr, io::Write, os::windows::ffi::OsStrExt, path::Path};
 
 use serde::Deserialize;
 #[cfg(windows)]
