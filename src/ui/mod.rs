@@ -381,6 +381,7 @@ fn follow(app: &Arc<App>, t: &Track) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(300));
     }
+    images::keep(&app.http, &app.paths.covers(), &t.thumb);
     Ok(())
 }
 
@@ -397,7 +398,13 @@ pub fn run(app: Arc<App>) -> Result<()> {
     let _ = std::thread::Builder::new().name("themes".into()).spawn(move || pack::installed(&themes));
     let window = AppWindow::new().map_err(broken)?;
     let outside = Outside::new(&app);
-    let images = Images::new(app.http.clone(), |key, pixels| {
+    let old = app.clone();
+    let sweep = move || {
+        let songs = old.cache.entries();
+        images::sweep(&old.paths.covers(), songs.iter().filter(|e| e.pinned).map(|e| &*e.track.thumb));
+    };
+    let _ = std::thread::Builder::new().name("covers".into()).spawn(sweep);
+    let images = Images::new(app.http.clone(), app.paths.covers(), |key, pixels| {
         later(move |ui| {
             ui.images.borrow_mut().arrived(key, pixels);
             let b = Backend::get(&ui.window);

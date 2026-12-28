@@ -48,6 +48,11 @@ impl Paths {
         self.cache.with_file_name("ipadic-7.4.3")
     }
 
+    /// The covers of downloaded songs.
+    pub fn covers(&self) -> PathBuf {
+        self.cache.with_file_name("covers")
+    }
+
     pub fn themes(&self) -> PathBuf {
         self.data.join("themes")
     }

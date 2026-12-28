@@ -209,12 +209,12 @@ component SungView inherits Rectangle {
     property <bool> reading;
     // How far the song is scrolled: by the voice, or by the finger.
     property <length> place: root.middle - root.lead;
-    property <length> read: -list.viewport-y - root.lead;
+    property <length> read: -list.content-y - root.lead;
     clip: true;
     // The first sight of a song does not glide in.
     property <bool> placed;
     function follow() {
-        if (!root.reading) { list.viewport-y = -(root.place + root.lead); }
+        if (!root.reading) { list.content-y = -(root.place + root.lead); }
     }
     changed place => {
         root.follow();
@@ -243,14 +243,14 @@ component SungView inherits Rectangle {
         triggered => { root.reading = false; }
     }
     list := Flickable {
-        viewport-width: self.width;
-        viewport-height: all.preferred-height + root.height;
+        content-width: self.width;
+        content-height: all.preferred-height + root.height;
         flicked => {
             root.reading = true;
             pause.restart();
         }
         // It still rolls after the finger has left.
-        changed viewport-y => { if (root.reading) { pause.restart(); } }
+        changed content-y => { if (root.reading) { pause.restart(); } }
         all := VerticalLayout {
             x: 24px;
             y: 0;
@@ -283,7 +283,7 @@ component SungView inherits Rectangle {
                 height: row.height;
                 row := SungLine {
                     x: 0;
-                    y: Math.round((slot.top - slot.y - list.viewport-y) / 1phx) * 1phx;
+                    y: Math.round((slot.top - slot.y - list.content-y) / 1phx) * 1phx;
                     width: slot.width;
                     line: l;
                     on: slot.on;
@@ -303,7 +303,7 @@ component SungView inherits Rectangle {
                 height: 48px;
                 Source {
                     x: 0;
-                    y: Math.round((-(root.reading ? root.read : root.place) - list.viewport-y) / 1phx) * 1phx;
+                    y: Math.round((-(root.reading ? root.read : root.place) - list.content-y) / 1phx) * 1phx;
                 }
             }
         }
@@ -312,8 +312,8 @@ component SungView inherits Rectangle {
 
 // Lyrics without times: a text to scroll.
 component WordsView inherits Flickable {
-    viewport-width: self.width;
-    viewport-height: lines.preferred-height;
+    content-width: self.width;
+    content-height: lines.preferred-height;
     lines := VerticalLayout {
         x: 24px;
         y: 0;

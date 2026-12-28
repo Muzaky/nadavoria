@@ -41,6 +41,12 @@ export component Screens inherits Rectangle {
             visible: Page.nav != Nav.settings;
         }
         if Page.nav == Nav.settings: SettingsView { head: root.head; }
+        // The clock stays readable over what is scrolled under it.
+        Rectangle {
+            y: 0;
+            height: root.head;
+            background: @linear-gradient(180deg, Theme.background 70%, Theme.background.with-alpha(0) 100%);
+        }
     }
     PlayerView { head: root.head; foot: root.foot; sleep => { root.sleeping = true; } }
     lyrics := LyricsView { head: root.head; foot: root.foot; }

@@ -728,6 +728,8 @@ fn callback_update_text<'local>(
                         preedit_start
                     }
                 } as i32;
+                let within =
+                    |pos: usize| (pos.clamp(preedit_start, preedit_end) - preedit_start) as i32;
                 let mut key_event = KeyEvent::default();
                 key_event.text =
                     i_slint_core::format!("{}{}", &text[..preedit_start], &text[preedit_end..]);
@@ -735,7 +737,8 @@ fn callback_update_text<'local>(
                 InternalKeyEvent {
                     event_type: KeyEventType::UpdateComposition,
                     preedit_text: text[preedit_start..preedit_end].into(),
-                    preedit_selection: Some(0..(preedit_end - preedit_start) as i32),
+                    // Nadavoria: the cursor in the word, which else looks selected.
+                    preedit_selection: Some(within(anchor_position)..within(cursor_position)),
                     replacement_range: Some(i32::MIN..i32::MAX),
                     cursor_position: Some(adjust(cursor_position)),
                     anchor_position: Some(adjust(anchor_position)),

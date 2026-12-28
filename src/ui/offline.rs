@@ -18,7 +18,7 @@ use super::{
     views::{Place, State},
 };
 use crate::{
-    Phone,
+    Backend, Phone,
     error::{Error, Result},
     formats::Quality,
     model::Track,
@@ -412,6 +412,9 @@ impl Ui {
             let v = views.now();
             v.place == Place::Library || matches!(v.state, State::Failed { retry: true, .. })
         };
+        self.images.borrow_mut().again();
+        let b = Backend::get(&self.window);
+        b.set_version(b.get_version().wrapping_add(1));
         if wants {
             self.offline.net.borrow_mut().reloaded(Instant::now());
             self.load();

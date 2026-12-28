@@ -56,8 +56,9 @@ component SearchBar inherits VerticalLayout {
                 vertical-alignment: center;
                 color: Theme.text;
                 font-size: Theme.text-size;
-                selection-background-color: Theme.accent;
-                selection-foreground-color: Theme.on-accent;
+                // Slint would show the word in progress as selected.
+                selection-background-color: root.composing == "" ? Theme.accent : transparent;
+                selection-foreground-color: root.composing == "" ? Theme.on-accent : Theme.text;
                 input-type: InputType.text;
                 accessible-role: text-input;
                 accessible-label: "Search";
