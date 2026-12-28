@@ -84,7 +84,7 @@ def main():
         sys.exit('A release needs NADAVORIA_KEYSTORE and NADAVORIA_KEYSTORE_PASS')
 
     home, java_home = sdk(), jdk()
-    build_tools = newest(home / 'build-tools', '*', 'build tools')
+    build_tools = newest(home / 'build-tools', os.environ.get('ANDROID_BUILD_TOOLS_VERSION', '*'), 'build tools')
     android_jar = home / 'platforms' / f'android-{TARGET_SDK}' / 'android.jar'
     if not android_jar.is_file():
         sys.exit(f'Install the SDK platform {TARGET_SDK}')

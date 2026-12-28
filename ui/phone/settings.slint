@@ -26,6 +26,7 @@ component Group inherits VerticalLayout {
     spacing: 8px;
     Text {
         x: 16px;
+        width: root.width - 32px;
         text: root.name;
         color: Theme.dim;
         font-size: Theme.small-size;
@@ -305,7 +306,7 @@ export component SettingsView inherits Flickable {
             }
             if Prefs.signed-in && !Prefs.refused && Prefs.accounts.length > 1: VerticalLayout {
                 padding-bottom: 8px;
-                Text { x: 16px; text: "Channel"; color: Theme.dim; font-size: Theme.small-size; }
+                Text { x: 16px; width: parent.width - 32px; text: "Channel"; color: Theme.dim; font-size: Theme.small-size; }
                 for who in Prefs.accounts: Rectangle {
                     property <bool> on: who.index == Prefs.account;
                     height: max(56px, Theme.text-size + 40px);

@@ -6,7 +6,7 @@ on:
   push:
     tags: ['v*']
   pull_request:
-    paths: [.github/workflows/release.yml, scripts/release.ps1, installer/**, build.rs]
+    paths: [.github/workflows/release.yml, .github/actions/**, scripts/release.ps1, installer/**, build.rs]
 
 permissions:
   contents: read
@@ -90,17 +90,81 @@ jobs:
           path: out
           if-no-files-found: error
 
+  # The Android app. It is built with a throwaway key and signed in the next job, so that no library's build script
+  # runs where the real key is. A pull request only tries the build.
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # Only whether both secrets are there, never what they hold.
+      KEY: ${{ secrets.ANDROID_KEYSTORE != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+    outputs:
+      key: ${{ env.KEY }}
+    steps:
+      - if: env.KEY != 'true' && github.event_name == 'push'
+        run: echo '::notice::No APK in this release, for the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD are not both set. See docs/android-key.md.'
+      - if: env.KEY == 'true' || github.event_name == 'pull_request'
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - if: env.KEY == 'true' || github.event_name == 'pull_request'
+        uses: ./.github/actions/android
+      - if: env.KEY == 'true' || github.event_name == 'pull_request'
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android
+          export NADAVORIA_KEYSTORE="$RUNNER_TEMP/throwaway.keystore" NADAVORIA_KEYSTORE_PASS=throwaway
+          "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$NADAVORIA_KEYSTORE" -storepass "$NADAVORIA_KEYSTORE_PASS" \
+            -alias throwaway -keyalg RSA -keysize 2048 -validity 2 -dname CN=Throwaway
+          python3 scripts/android.py --release
+      - if: env.KEY == 'true' && github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned-apk
+          path: target/android/nadavoria.apk
+          if-no-files-found: error
+
+  # Nothing of the repository runs here: only the SDK's signer sees the key.
+  sign:
+    if: github.event_name == 'push'
+    needs: apk
+    runs-on: ubuntu-24.04
+    steps:
+      - if: needs.apk.outputs.key == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: unsigned-apk
+          path: out
+      - if: needs.apk.outputs.key == 'true'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          NADAVORIA_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          key="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf %s "$KEYSTORE" | base64 -d > "$key")
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$key" --ks-pass env:NADAVORIA_KEYSTORE_PASS --v4-signing-enabled false out/nadavoria.apk
+          "$signer" verify out/nadavoria.apk
+      - if: needs.apk.outputs.key == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-apk
+          path: out/nadavoria.apk
+          if-no-files-found: error
+
   # Apart from the build, so that no library's build script runs where a release can be changed.
   draft:
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, sign]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: release
+          pattern: release*
+          merge-multiple: true
           path: out
       - env:
           GH_TOKEN: ${{ github.token }}
@@ -111,7 +175,8 @@ jobs:
             echo "[Code signing policy]($POLICY). SHA-256 of the files:"
             echo
             echo '```'
-            sha256sum nadavoria-setup.exe nadavoria.exe
+            shopt -s nullglob # for a release without an APK
+            sha256sum nadavoria-setup.exe nadavoria.exe *.apk
             echo '```'
           } > ../notes.md
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \

@@ -28,6 +28,11 @@ jobs:
             run: cargo fmt --check && cargo clippy --locked --all-targets $FAST -- -D warnings
           - name: test
             run: cargo test --locked $FAST
+          # The phone's interface, in a window of the desktop.
+          - name: phone-clippy
+            run: cargo clippy --locked --all-targets --features phone $FAST -- -D warnings
+          - name: phone-test
+            run: cargo test --locked --features phone $FAST
     name: ${{ matrix.name }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -46,3 +51,21 @@ jobs:
           restore-keys: ${{ matrix.name }}-
       - run: ${{ matrix.run }}
         shell: bash
+
+  # The library and the Java side, as the emulator takes them.
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/android
+      - run: rustup toolchain install && rustup target add x86_64-linux-android
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target
+          key: android-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml', '.github/actions/android/action.yml') }}
+          restore-keys: android-
+      - run: python3 scripts/android.py

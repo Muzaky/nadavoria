@@ -3,6 +3,7 @@ core/data/
 *.session.json
 session.json
 cookies*.txt
+*.keystore
 *.cookies
 
 # Python
