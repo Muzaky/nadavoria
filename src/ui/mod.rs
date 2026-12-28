@@ -242,6 +242,8 @@ struct Ui {
     images: RefCell<Images>,
     queue_version: Cell<u64>,
     downloads: RefCell<Vec<Coming>>,
+    /// The network as it is, and the downloads that wait for their turn.
+    offline: offline::Kept,
     accounts: RefCell<Vec<Profile>>,
     likes: RefCell<Likes>,
     homes: RefCell<theirs::Homes>,
@@ -428,6 +430,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         images: RefCell::new(images),
         queue_version: Cell::new(u64::MAX),
         downloads: RefCell::default(),
+        offline: Default::default(),
         accounts: RefCell::default(),
         likes: RefCell::default(),
         homes: RefCell::default(),
@@ -778,7 +781,7 @@ impl Ui {
         });
         on!(on_set_data_saver, |ui, on| {
             let quality = if on { Quality::DataSaver } else { Quality::Best };
-            ui.app.resolver.set_quality(quality);
+            ui.app.resolver.set_quality(offline::quality(quality, ui.offline.metered()));
             ui.change(|s| s.quality = quality);
         });
         on!(on_set_close_to_tray, |ui, on| ui.change(|s| s.close_to_tray = on));
@@ -823,6 +826,7 @@ impl Ui {
         });
         on!(on_row_focused, |ui, y| ui.focused.set((y >= 0.0).then_some(y)));
         self.connect_outside();
+        self.connect_offline();
         b.on_time(|s| format_time(s as f64).into());
         let me = Rc::downgrade(self);
         b.on_mark(move |spotify, side| {
@@ -1349,7 +1353,10 @@ impl Ui {
         let mut entries = self.app.cache.entries();
         entries.retain(|e| wanted(&e.track));
         let (youtube, spotify) = self.shows();
+        let online = self.offline.online();
         let (youtube, spotify) = (youtube && who.is_some(), spotify && self.app.spotify.signed_in());
+        // Without a network, what is on this device only.
+        let (youtube, spotify) = (youtube && online, spotify && online);
         let mut blocks = library_sections(youtube, spotify, &entries, &coming);
         let ask = {
             let mut views = self.views.borrow_mut();
@@ -1442,6 +1449,7 @@ impl Ui {
     }
 
     fn show_page(self: &Rc<Self>) {
+        self.show_downloads();
         let p = Page::get(&self.window);
         let views = self.views.borrow();
         let v = views.now();
@@ -1592,6 +1600,7 @@ impl Ui {
                     explicit: t.explicit,
                     spotify: !t.spotify.is_empty(),
                     saved,
+                    here: self.app.cache.has(&t.video_id),
                     progress,
                     has_artist: t.artist_id.is_some(),
                     has_album: t.album_id.is_some(),
@@ -1676,6 +1685,7 @@ impl Ui {
             Do::Another => self.another(track),
             Do::Radio | Do::Like | Do::Unlike | Do::ToPlaylist | Do::Download => self.act_on(what, track),
             Do::Forget => {
+                self.unqueue(&track);
                 self.downloads.borrow_mut().retain(|d| d.track.video_id != track.video_id);
                 if let Err(e) = self.app.cache.remove(&track.video_id) {
                     player.say(&e.to_string());
@@ -1793,6 +1803,9 @@ impl Ui {
     // shortcut: a download that is not finished when the app quits is not taken up again, until
     // the index also keeps unfinished ones.
     fn download(self: &Rc<Self>, t: Track) {
+        if outside::QUEUES {
+            return self.line_up(t);
+        }
         {
             let mut all = self.downloads.borrow_mut();
             if all.iter().any(|d| d.track.video_id == t.video_id && !d.failed) {
@@ -1832,6 +1845,8 @@ impl Ui {
             row.progress = progress;
             self.rows.set_row_data(i, row);
         }
+        drop(all);
+        self.show_downloads();
     }
 
     /// Downloads began, ended or went.

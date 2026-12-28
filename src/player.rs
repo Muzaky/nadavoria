@@ -83,6 +83,8 @@ struct Upcoming {
 }
 
 struct Inner {
+    /// Without a network: whether a song plays all the same.
+    here: Option<Here>,
     queue: Queue,
     queue_version: u64,
     stage: Stage,
@@ -131,6 +133,8 @@ pub struct Player {
     pub finder: OnceLock<Finder>,
 }
 
+type Here = Box<dyn Fn(&Track) -> bool + Send>;
+
 /// Whether to look up and to fetch the next track, `heard` seconds into one with `left` to go.
 fn prepare(heard: f64, left: f64) -> (bool, bool) {
     let resolve = heard >= 1.0;
@@ -171,6 +175,7 @@ impl Player {
             engine.send(Cmd::Volume(volume));
             let duration = saved.queue.current().map_or(0.0, |t| t.duration_s as f64);
             let inner = Inner {
+                here: None,
                 queue: saved.queue,
                 queue_version: 0,
                 stage: Stage::Idle,
@@ -211,6 +216,12 @@ impl Player {
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap()
+    }
+
+    /// Without a network, `here` tells which songs play all the same, and the others are passed over.
+    /// `None` once there is one again.
+    pub fn set_offline(&self, here: Option<Here>) {
+        self.lock().here = here;
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -521,9 +532,35 @@ impl Player {
         i.numbers
     }
 
+    /// Without a network, goes on to the first song from the current one that plays without one, so that
+    /// none is asked for in vain. `Some(true)` when it went on; `None` when there is no such song, and
+    /// the queue stays where it is.
+    fn reach(&self, i: &mut Inner) -> Option<bool> {
+        let (Some(here), Some(current)) = (&i.here, i.queue.current()) else { return Some(false) };
+        if here(current) {
+            return Some(false);
+        }
+        let title = current.title.clone();
+        let mut q = i.queue.clone();
+        if !(1..q.items().len()).any(|_| q.advance(true).is_some() && q.current().is_some_and(here)) {
+            i.message = format!("“{title}” is not on this device, and there is no network.");
+            return None;
+        }
+        i.queue = q;
+        i.message = format!("Skipped “{title}”: it is not on this device.");
+        // The word stays once the next one sounds.
+        i.failures = i.failures.max(1);
+        Some(true)
+    }
+
     /// Plays the queue's current track from `at`.
-    fn start(&self, i: &mut Inner, at: f64) {
+    fn start(&self, i: &mut Inner, mut at: f64) {
         self.stop(i);
+        match self.reach(i) {
+            Some(true) => at = 0.0,
+            Some(false) => {}
+            None => return,
+        }
         let Some(track) = i.queue.current().cloned() else { return };
         let generation = Self::number(i);
         i.generation = generation;
@@ -979,6 +1016,28 @@ mod tests {
         assert_eq!(r.now(), C);
         assert_eq!(r.asked("ddddddddddd"), 0);
         assert!(r.p.snapshot().message.contains("unavailable"));
+    }
+
+    #[test]
+    fn offline_the_songs_that_are_not_here_are_passed_over_with_a_word() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.set_offline(Some(Box::new(|t| t.video_id == C)));
+        r.p.play_all(many("abcd"), 0);
+        wait_for("the one that is here", || r.playing(C));
+        let m = r.p.snapshot().message;
+        assert!(m.contains("title a") && m.contains("not on this device"), "{m}");
+        assert_eq!((r.asked(A), r.asked("bbbbbbbbbbb")), (0, 0));
+    }
+
+    #[test]
+    fn offline_with_nothing_here_it_stays_where_it_is() {
+        let r = rig(SavedState::default(), false, |_| None);
+        r.p.set_offline(Some(Box::new(|_| false)));
+        r.p.set_repeat(Repeat::All);
+        r.p.play_all(many("ab"), 0);
+        let s = r.p.snapshot();
+        assert!(!s.playing && s.index == Some(0) && s.message.contains("title a"), "{}", s.message);
+        assert_eq!(r.asked(A), 0);
     }
 
     #[test]

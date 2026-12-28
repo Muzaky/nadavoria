@@ -9,6 +9,9 @@ use super::views::Place;
 use super::{App, Ui};
 use crate::{Lists, Phone, Stage, model::Track, os, pack, player::Snapshot, shop, theme::Theme};
 
+/// Whether downloads wait their turn, two at a time and for a network that will do.
+pub(super) const QUEUES: bool = true;
+
 /// All of it that `Ui` holds: nothing yet.
 pub(super) struct Outside;
 
