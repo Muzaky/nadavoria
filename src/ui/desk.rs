@@ -154,6 +154,15 @@ impl Ui {
         false
     }
 
+    pub(super) fn mist_elsewhere(&self) -> bool {
+        false
+    }
+
+    pub(super) fn look_at_words(self: &Rc<Self>) {}
+
+    /// The system's media controls take their cover by its address.
+    pub(super) fn cover_outside(&self) {}
+
     /// Whether the lyrics are in sight elsewhere than on their page.
     pub(super) fn words_elsewhere(&self) -> bool {
         self.outside.floating.borrow().is_some()

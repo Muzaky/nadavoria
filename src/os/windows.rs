@@ -11,7 +11,7 @@ use windows::Win32::{
     UI::WindowsAndMessaging::DestroyWindow,
 };
 
-use super::Site;
+use super::{Playing, Site};
 use crate::{
     browser,
     error::{Error, Result},
@@ -95,3 +95,12 @@ pub fn open(what: &str) -> std::io::Result<()> {
 
 /// A desktop has no home screen to leave for.
 pub fn background() {}
+
+// What a phone's interface tells its system; in a window of the desktop, to look at it, nobody listens.
+pub fn show(_playing: &Playing) {}
+
+pub fn cover(_picture: Option<(&[u8], u32, u32)>) {}
+
+pub fn hide() {}
+
+pub fn awake(_on: bool) {}

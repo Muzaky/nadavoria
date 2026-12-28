@@ -54,7 +54,9 @@ def library(home, abi, release):
     key = target.replace('-', '_')
     clang = tools / f'{target}{MIN_SDK}-clang{".cmd" if EXE else ""}'
     env = dict(os.environ, ANDROID_HOME=str(home), ANDROID_NDK_ROOT=str(ndk), ANDROID_NDK_HOME=str(ndk),
-               CMAKE_TOOLCHAIN_FILE=str(ndk / 'build/cmake/android.toolchain.cmake'), CMAKE_GENERATOR='Ninja')
+               # Slint's build script compiles Java, and would take an older one on PATH.
+               # No CMake toolchain file: opusic-sys finds it and the ABI by ANDROID_NDK_HOME; set here it built armv7.
+               JAVA_HOME=str(jdk()), CMAKE_GENERATOR='Ninja')
     env.update({f'CARGO_TARGET_{key.upper()}_LINKER': str(clang), f'CC_{key}': str(clang),
                 f'CXX_{key}': str(clang).replace('-clang', '-clang++'), f'AR_{key}': str(tools / f'llvm-ar{EXE}')})
     # The SDK's cmake and ninja, for a computer that has none of its own.
