@@ -4,6 +4,7 @@
 pub mod images;
 mod marks;
 mod mine;
+mod sleep;
 pub(crate) mod pixel;
 pub mod scene;
 pub mod shell;
@@ -621,6 +622,7 @@ fn put_colors(l: &Look, t: &Theme) {
 
 impl Ui {
     fn connect(self: &Rc<Self>) {
+        sleep::connect(&self.window, self.app.player.clone());
         let b = Backend::get(&self.window);
         // The window's callbacks end with the window, which `Ui` owns: hold it weakly.
         macro_rules! on {
@@ -2626,6 +2628,7 @@ impl Ui {
         n.set_playing(s.playing);
         n.set_buffering(s.buffering);
         n.set_live(s.live);
+        sleep::show(&self.window, s.sleep);
         n.set_position(s.position_s as f32);
         n.set_position_text(format_time(s.position_s).into());
         n.set_duration(s.duration_s as f32);
