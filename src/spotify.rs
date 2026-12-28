@@ -25,11 +25,14 @@ use crate::{
 };
 use api::Api;
 
+#[cfg(windows)]
 pub(crate) const SITE: &str = "https://open.spotify.com/";
+#[cfg(windows)]
 pub(crate) const START: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 /// Where the browser keeps the sign-in; the sealed session cookie is kept there too.
 pub(crate) const FOLDER: &str = "spotify";
 /// The cookie that says somebody is signed in.
+#[cfg(windows)]
 pub(crate) const SESSION: &str = "sp_dc";
 /// The sealed cookie, inside the browser's folder so that signing out deletes it with the rest.
 const SEALED: &str = "session.dpapi";
