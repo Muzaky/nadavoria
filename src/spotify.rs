@@ -163,15 +163,23 @@ impl Spotify {
         if cookie.is_empty() {
             return Err(Error::Cancelled);
         }
+        self.keep(cookie)
+    }
+
+    /// Keeps the cookie that the window handed over.
+    fn keep(&self, cookie: String) -> Result<()> {
         // Kept sealed, inside the browser's folder, so that signing out deletes it with the rest.
         store::write(&session_file(&self.data), &seal(cookie.as_bytes())?)?;
         self.api.set_cookie(Some(cookie));
-        let name = self
-            .api
-            .gql("profileAttributes", json!({}))
-            .ok()
-            .and_then(|v| v.pointer("/me/profile/name").and_then(Value::as_str).map(String::from))
-            .unwrap_or_default();
+        let name = match self.api.gql("profileAttributes", json!({})) {
+            Ok(v) => v.pointer("/me/profile/name").and_then(Value::as_str).unwrap_or("").to_owned(),
+            Err(Error::NoSpotify) => {
+                // With what the browser kept, or the next window would hand over the same cookie.
+                self.sign_out()?;
+                return Err(Error::Refused("Spotify did not accept this sign-in. Please sign in again.".into()));
+            }
+            Err(_) => String::new(),
+        };
         self.refused.store(false, Relaxed);
         self.know(Me { signed_in: true, name })
     }
@@ -389,6 +397,43 @@ mod tests {
         again.sign_out().unwrap();
         assert!(!d.path().join(FOLDER).exists() && !Spotify::open(d.path()).signed_in());
         assert!(!std::fs::read_to_string(d.path().join("spotify.json")).unwrap().contains("Ann"));
+    }
+
+    /// Spotify sends the token call of a cookie it does not accept elsewhere.
+    fn turned_away(status: u16) -> TestServer {
+        TestServer::start(move |r| match r.path.split('?').next() {
+            Some("/api/token") => Resp::new(status, ""),
+            Some("/api/server-time") => Resp::json(&json!({"serverTime": 59})),
+            _ => Resp::new(404, ""),
+        })
+    }
+
+    #[test]
+    fn a_sign_in_that_ended_asks_for_a_new_one() {
+        let (srv, d) = (turned_away(302), tempfile::tempdir().unwrap());
+        let s = signed_in_at(d.path(), &srv.base);
+        assert!(matches!(s.home(), Err(Error::NoSpotify)));
+        assert!(s.refused() && s.signed_in());
+    }
+
+    #[test]
+    fn a_new_sign_in_that_spotify_refuses_is_not_kept() {
+        let (srv, d) = (turned_away(302), tempfile::tempdir().unwrap());
+        let s = signed_in_at(d.path(), &srv.base);
+        assert!(matches!(s.keep("new".into()), Err(Error::Refused(_))));
+        assert!(!s.signed_in() && !s.refused());
+        assert!(!d.path().join(FOLDER).exists() && !s.me.lock().unwrap().signed_in);
+    }
+
+    #[test]
+    fn a_new_sign_in_stays_when_spotify_only_has_trouble() {
+        let (srv, d) = (turned_away(503), tempfile::tempdir().unwrap());
+        let s = signed_in_at(d.path(), &srv.base);
+        s.keep("new".into()).unwrap();
+        assert!(s.signed_in() && session_file(d.path()).exists());
+        let why = s.home().unwrap_err();
+        assert!(why.retryable() && why.to_string().starts_with("Spotify answered HTTP 503"), "{why}");
+        assert!(!s.refused());
     }
 
     /// A stand-in Spotify: the clock, the secret, the token, and then each query's answer.

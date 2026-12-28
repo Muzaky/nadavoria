@@ -217,8 +217,10 @@ impl Api {
         match status {
             200 => {}
             401 | 403 => return Err(Error::NoSpotify),
+            // A cookie that is no longer accepted is sent elsewhere.
+            300..=399 if cookie.is_some() => return Err(Error::NoSpotify),
             429 => return Err(Error::Refused("Spotify asks to wait a moment. Try again shortly.".into())),
-            other => return Err(Error::Http(other)),
+            other => return Err(trouble(other)),
         }
         let answer: Value = serde_json::from_slice(&body).map_err(|_| Error::Parse("Spotify's token answer"))?;
         let access = answer["accessToken"].as_str().unwrap_or("").to_string();
@@ -395,11 +397,16 @@ impl Api {
                     let wait = retry_after.unwrap_or(2).clamp(1, 30);
                     std::thread::sleep(Duration::from_secs(wait));
                 }
-                other => return Err(Error::Http(other)),
+                401 => return Err(Error::NoSpotify),
+                other => return Err(trouble(other)),
             }
         }
         Err(Error::Refused("Spotify did not answer. Try again in a moment.".into()))
     }
+}
+
+fn trouble(status: u16) -> Error {
+    Error::Refused(format!("Spotify answered HTTP {status}. Please try again later."))
 }
 
 fn now_ms() -> i64 {

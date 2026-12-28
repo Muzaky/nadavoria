@@ -106,6 +106,7 @@ impl Ui {
             Ok(b) => b,
             Err(e) => {
                 log::line(&format!("home of {} not loaded: {e:?}", if youtube { "YouTube" } else { "Spotify" }));
+                self.show_spotify(); // Settings may be open, and a refused sign-in shows there.
                 let ready = self.views.borrow_mut().holder(ticket).is_some_and(|v| v.state == State::Ready);
                 if ready || h.held.is_some() {
                     let whose = if youtube { "YouTube’s" } else { "Spotify’s" };
@@ -176,6 +177,7 @@ impl Ui {
             move || app.spotify.library(),
             |ui, r| {
                 Page::get(&ui.window).set_library_waits(false);
+                ui.show_spotify();
                 if !ui.app.spotify.signed_in() && r.is_ok() {
                     return;
                 }
