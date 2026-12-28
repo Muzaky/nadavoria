@@ -1355,14 +1355,14 @@ mod tests {
         let r = rig(SavedState::default(), false, |_| None);
         r.p.set_volume(0.5);
         r.p.duck(true);
-        assert!(near(told(&r), 0.15));
+        assert!(near(told(&r), 0.5 * DUCKED));
         assert_eq!((r.p.snapshot().volume, r.p.saved().volume), (0.5, 0.5));
         r.p.set_repeat(Repeat::One);
         r.p.play_all(many("a"), 0);
         r.p.set_sleep(Sleep::In(Duration::from_secs(2)));
-        wait_for("the fade", || told(&r) < 0.14);
+        wait_for("the fade", || told(&r) < 0.45 * DUCKED);
         // The fade keeps its share of a volume set while it runs.
-        let share = told(&r) / 0.15;
+        let share = told(&r) / (0.5 * DUCKED);
         r.p.set_volume(1.0);
         assert!(told(&r) <= share * DUCKED + 1e-6 && told(&r) > 0.0, "{} of {share}", told(&r));
         assert_eq!(r.p.snapshot().volume, 1.0);

@@ -1,6 +1,7 @@
-// The phone's window. A placeholder that shows that the app lives.
+// The phone's window.
 import { Spot, Stage, Theme, Tile } from "../theme.slint";
-import { Backend, Do, Lists, Now, Page, Phone, Prefs, RowKind, Sleep, Update, Words } from "../state.slint";
+import { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Update, Words } from "../state.slint";
+import { Screens } from "screens.slint";
 
 export { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Spot, Stage, Theme, Tile, Update, Words }
 
@@ -12,76 +13,23 @@ export component AppWindow inherits Window {
     default-font-family: Theme.font;
     default-font-size: Theme.text-size;
 
-    public function focus-search() { }
+    public function focus-search() { screens.focus-search(); }
     // Keys, Android's back among them, reach nobody once the element that had the focus is gone.
     public function take-keys() { keys.focus(); }
     init => { keys.focus(); }
 
     keys := FocusScope {
         focus-on-click: false;
-        key-pressed(e) => {
-            // Unless somebody takes it, Android closes the app.
-            if (e.text == Key.Back || e.text == Key.Escape) { Backend.back(); return accept; }
-            reject
+        // Before a text field sees it. Unless somebody takes it, Android closes the app.
+        capture-key-pressed(e) => {
+            if (e.text != Key.Back && e.text != Key.Escape) { return reject; }
+            if (!screens.back()) { Backend.back(); }
+            accept
         }
-        VerticalLayout {
-            padding-top: root.safe-area-insets.top + 16px;
-            padding-bottom: root.safe-area-insets.bottom + 16px;
-            padding-left: 16px;
-            padding-right: 16px;
-            spacing: 12px;
-            Text {
-                text: Page.title == "" ? "Nadavoria" : Page.title;
-                color: Theme.text;
-                font-size: Theme.title-size;
-                overflow: elide;
-            }
-            list := Flickable {
-                content-height: Page.height;
-                content-y <=> Page.scroll;
-                changed content-y => { Backend.scrolled(self.content-y, self.height); }
-                changed height => { Backend.scrolled(self.content-y, self.height); }
-                changed width => { Backend.resized(self.width, 0px); }
-                init => {
-                    Backend.resized(self.width, 0px);
-                    Backend.scrolled(self.content-y, self.height);
-                }
-                for row in Page.rows: Rectangle {
-                    x: 0;
-                    y: row.y;
-                    width: list.width;
-                    height: row.height;
-                    clip: true;
-                    if row.kind == RowKind.heading || row.kind == RowKind.track: Text {
-                        width: 100%;
-                        height: 100%;
-                        text: row.kind == RowKind.track ? row.title + " – " + row.artist : row.title;
-                        color: Theme.text;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                    if row.kind == RowKind.track: TouchArea {
-                        accessible-role: button;
-                        accessible-label: "Play " + row.title;
-                        accessible-action-default => { Backend.act(Do.play, row.block, row.index); }
-                        clicked => { Backend.act(Do.play, row.block, row.index); }
-                    }
-                    VerticalLayout {
-                        alignment: start;
-                        for card in row.cards: Text { text: card.title; color: Theme.dim; overflow: elide; }
-                    }
-                }
-            }
-            Rectangle {
-                height: 56px;
-                border-radius: self.height / 2;
-                background: Theme.accent;
-                accessible-role: button;
-                accessible-label: Now.playing ? "Pause" : "Play";
-                accessible-action-default => { Backend.toggle(); }
-                TouchArea { clicked => { Backend.toggle(); } }
-                Text { text: Now.playing ? "Pause" : "Play"; color: Theme.on-accent; accessible-role: none; }
-            }
+        screens := Screens {
+            head: root.safe-area-insets.top;
+            foot: root.safe-area-insets.bottom;
+            keyboard: root.virtual-keyboard-size.height;
         }
     }
 }

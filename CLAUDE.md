@@ -1,7 +1,7 @@
 # CLAUDE.md — Nadavoria
 
-Desktop music player for YouTube Music: one native Rust process (Slint UI, no local server; a webview only
-for the sign-in windows). `core/` is the Python prototype it was ported from, kept as a frozen reference.
+Music player for YouTube Music, for Windows and Android from one source and version: one native Rust process (Slint UI,
+no local server; a webview only for signing in). `core/` is the Python prototype it was ported from, kept as a frozen reference.
 
 **Read `IMPLEMENTATION_SPEC.md` before touching code.** It holds the exact client descriptors,
 endpoints, parsing paths, format rules, edge cases and the milestone list. Do not re-derive
@@ -32,17 +32,27 @@ src/spotify.rs            Spotify: signing in keeps the sp_dc cookie sealed (DPA
 src/matching.rs           which song on YouTube Music is the one Spotify means; what it found is kept in matches.json
 src/ui/theirs.rs          Spotify in the window: the two homes in one, its library, its sign-in; marks.rs draws the marks
 src/signin.rs             the sign-in window (WebView2), run as `nadavoria --sign-in`
-src/update.rs             asks GitHub for a newer release and swaps the running exe; releases need `nadavoria.exe` as asset
+src/update.rs             asks GitHub for a newer release and swaps the running exe, or on a phone hands the APK to
+                          Android; releases need `nadavoria.exe` and `nadavoria.apk` as assets
+src/app.rs, src/os/       puts the app together; what only a system can do (sealing, sign-in, opening a page)
+src/ui/desk.rs, phone.rs  what only a desktop, or only a phone, has around the window
+src/ui/offline.rs         the phone's network: data saver, downloading a whole list, starting without one
+ui/phone/*.slint          the phone's interface; it shares ui/state.slint and ui/theme.slint with Windows'
+ui/sleep.slint            the sleep timer's choices, for both
+android/                  manifest, Java (media session and service, sign-in, installing), resources, `app/` (the library
+                          that Android loads) and Slint's Android backend with the software renderer
 src/theme.rs, src/tone.rs a user's theme files, and the cover's colour for the window
 src/pack.rs               a `.theme` file: reads, checks, lists, installs and removes it
 src/shop.rs               asks GitHub for the optional themes and fetches one
 TESTDATA/                 synthetic test fixtures and test tones (no real media URLs); themes/ holds built `.theme` files
 tests/live.rs             network suite, only with NADAVORIA_LIVE=1
 docs/superpowers/plans/   the implementation plan
-scripts/                  measure.ps1 (memory, CPU, size), install.ps1, notices.py (THIRD-PARTY-NOTICES.txt),
+scripts/                  android.py (the APK, without Gradle), measure.ps1 (memory, CPU, size), install.ps1, notices.py (THIRD-PARTY-NOTICES.txt),
                           release.ps1 (the exe and installer/nadavoria.iss, into target/dist)
 .github/workflows/        ci.yml; release.yml: a pushed tag v<version> becomes a draft release with files built there, signed
-                          by SignPath once the variable SIGNPATH_ORGANIZATION_ID and secret SIGNPATH_API_TOKEN are set
+                          by SignPath once the variable SIGNPATH_ORGANIZATION_ID and secret SIGNPATH_API_TOKEN are set;
+                          with the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD also nadavoria.apk
+                          (docs/android-key.md). .github/actions/android/ pins the NDK, build tools and platform
 assets/pixel/             the art of Firefly Hollow and the pixel font, drawn by draw.py
 src/ui/pixel.rs           the stage of a pixel-art theme
 src/ui/scene.rs           paints a drawn theme: a scene (slow changes fade between two pictures, only what moves fast is
@@ -67,7 +77,15 @@ cargo run --release -- --selftest               # resolver matrix: run first whe
 cargo run --release -- --lyrics Tulus Diri      # the lyrics it finds, and where
 cargo run --release                             # the app
 cargo run --release -- --check-theme <file>...  # what is wrong with a .theme file, or "fine"
+cargo clippy --all-targets --features phone -- -D warnings   # and `cargo test --features phone`
+cargo run --release --features phone            # the phone's interface in a window
+python scripts/android.py                       # debug APK for the emulator (x86_64): target/android/nadavoria.apk
+python scripts/android.py --install             # the same, onto the device that adb sees
+python scripts/android.py --release             # arm64-v8a, signed with NADAVORIA_KEYSTORE and NADAVORIA_KEYSTORE_PASS
 ```
+
+The APK needs the SDK with platform 35, build tools 36, NDK 27, a JDK 17 or later, and
+`rustup target add x86_64-linux-android aarch64-linux-android`. Never commit a keystore.
 
 The Python reference:
 
@@ -136,3 +154,7 @@ change to the painter, check all of `out/*.theme` again.
    YouTube Music only when they are about to play or be used, one search at a time.
 10. Lyrics go through the ladder in `src/lyrics.rs` (spec §3.12). A source that is not keyed to the video
    must prove it is of the same recording. Unison's credit line stays.
+11. Shared code serves Windows and Android: nothing outside `src/os/` and `android/` may assume Android, and what needs
+    Windows stays behind `cfg(windows)`. `cfg(phone)` (set by `build.rs`: Android, or the feature `phone`) chooses the
+    interface, not the system. Both interfaces use the globals of `ui/state.slint`: a change there is checked with and
+    without `--features phone`.
