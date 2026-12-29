@@ -388,7 +388,17 @@ async fn talk(mut stream: TcpStream, from: SocketAddr, all: &Shared, limits: &Li
         converse(&mut socket, &mut inbox, &seat, all, limits).await;
     }
     leave(all, &seat);
-    let _ = timeout(Duration::from_secs(2), socket.close(None)).await;
+    // "The room is over" may still wait there. And a connection that is dropped with something unread in it is cut,
+    // with what was on its way.
+    let bye = async {
+        while let Ok(m) = inbox.try_recv() {
+            socket.send(m).await?;
+        }
+        socket.close(None).await?;
+        while let Some(Ok(_)) = socket.next().await {}
+        Ok::<_, tokio_tungstenite::tungstenite::Error>(())
+    };
+    let _ = timeout(limits.hello.min(Duration::from_secs(2)), bye).await;
     None
 }
 
@@ -549,6 +559,23 @@ mod tests {
         host.send(Message::text(json!({ "end": true }).to_string())).await.unwrap();
         assert!(next(&mut b).await.is_none());
         assert_eq!(say(&url, json!({ "join": code })).await.1, json!({ "no": "code" }));
+    }
+
+    #[tokio::test]
+    async fn the_last_words_arrive_also_when_a_friend_is_speaking() {
+        let (url, _) = pipe(LIMITS).await;
+        for round in 0..60 {
+            let (mut host, code) = open(&url).await;
+            let (mut a, _) = say(&url, json!({ "join": code })).await;
+            assert_eq!(word(&mut host).await, json!({ "came": 1 }));
+            let last = if round % 2 == 0 { json!({ "end": true }) } else { json!({ "out": 1 }) };
+            host.send(Message::binary(b"\0\0over".to_vec())).await.unwrap();
+            host.send(Message::text(last.to_string())).await.unwrap();
+            for _ in 0..5 {
+                let _ = a.send(Message::binary(b"what time is it?".to_vec())).await;
+            }
+            assert_eq!(bytes(&mut a).await, b"over", "round {round}");
+        }
     }
 
     #[tokio::test]
