@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{
-    Clock, Do, Follow, Micros, Place,
+    Clock, Do, Follow, Micros, Place, ask_again,
     link::{Heard, Link, Say},
 };
 use crate::{
@@ -28,11 +28,9 @@ use crate::{
 };
 
 const LOOK: Duration = Duration::from_millis(10);
-const SECOND: Micros = 1_000_000;
 /// The host tells its place again once friends would be this wrong about it.
 const WRONG: f64 = 0.010;
-/// Questions asked on joining, close together, and how many answers to wait for; then one a minute.
-const QUICK: u32 = 5;
+/// Answers to wait for before the first song.
 const ENOUGH: u32 = 3;
 
 /// Songs, an engine and what it tells.
@@ -113,6 +111,7 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
     let begun = stamp();
     deck.play(0, 0.0);
     let mut told: Option<(usize, Place)> = None;
+    let mut paused = false;
     loop {
         match link.listen(LOOK)? {
             Some(Heard::Came(n)) => {
@@ -131,6 +130,8 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
         }
         for e in deck.events.try_iter() {
             match e {
+                // What was on its way when the pause came would send the friends on again.
+                Event::Heard { .. } if paused => {}
                 Event::Heard { generation, at, when } => {
                     let Some(song) = deck.song(generation) else { continue };
                     let wrong = told.is_none_or(|(s, p)| s != song || !p.playing || (p.at(when) - at).abs() > WRONG);
@@ -151,6 +152,7 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
             let (_, what) = plan.remove(i);
             println!("{:8.2} {what}", stamp());
             let Some((song, place)) = told else { continue };
+            paused = what == "pause";
             match what.as_str() {
                 "pause" => {
                     let place = Place { at: place.at(now_us()), time: now_us(), playing: false };
@@ -183,7 +185,7 @@ fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -
         // Fetching the songs would hold up the answers.
         if now_us() >= ask_at && !deck.songs.is_empty() {
             asked += 1;
-            ask_at = now_us() + if asked < QUICK { SECOND / 16 } else { 60 * SECOND };
+            ask_at = now_us() + ask_again(asked);
             link.say(0, &Say::Ask(now_us()))?;
         }
         match link.listen(LOOK)? {

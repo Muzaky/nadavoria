@@ -37,6 +37,16 @@ pub struct Clock {
     answers: VecDeque<(Micros, Micros, Micros)>,
 }
 
+/// How long to wait after so many questions: close together to begin with, then apart, since on a slow way
+/// those queue behind each other, then only against drift.
+pub fn ask_again(asked: u32) -> Micros {
+    match asked {
+        0..5 => 1_000_000 / 16,
+        5..15 => 1_000_000,
+        _ => 60_000_000,
+    }
+}
+
 impl Clock {
     /// A question sent at `asked` and answered at `back`, which the host got and answered at `there`.
     pub fn answer(&mut self, asked: Micros, there: (Micros, Micros), back: Micros) {
@@ -231,6 +241,23 @@ mod tests {
         let mut f = Follow::default();
         assert_eq!(f.look(-9.0, 0), Do::Jump(LEAD));
         assert_eq!(f.look(-6.0, 4 * S), Do::Jump(LEAD));
+    }
+
+    #[test]
+    fn a_burst_that_queued_is_put_right_within_seconds() {
+        // As measured through a server far away: 280 ms each way, and questions sent close together all wait on the way, the first too.
+        let (mut c, mut now, mut last) = (Clock::default(), 0, 0);
+        for asked in 0.. {
+            if now > 5 * S {
+                break;
+            }
+            let queue = if now - last < S / 2 { 400_000 } else { 0 };
+            let there = now + 280_000 + queue + 7 * S;
+            c.answer(now, (there, there), now + 560_000 + queue);
+            last = now;
+            now += ask_again(asked + 1);
+        }
+        assert!((c.ahead(now).unwrap() - 7 * S).abs() < 10_000);
     }
 
     #[test]
