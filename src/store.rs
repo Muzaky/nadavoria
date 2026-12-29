@@ -125,6 +125,8 @@ pub struct Settings {
     pub endless: bool,
     /// One song goes over into the next, on the beat where it can.
     pub blend: bool,
+    /// What is not music in a song's video is left out.
+    pub skip: bool,
     /// On a phone, downloads wait for a network that costs nothing.
     pub wifi_only: bool,
     /// Others see it, so only when asked for.
@@ -166,6 +168,7 @@ impl Default for Settings {
             shows: Shows::Both,
             endless: true,
             blend: false,
+            skip: true,
             wifi_only: true,
             discord: false,
             discord_names_app: false,

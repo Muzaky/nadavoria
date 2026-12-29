@@ -15,6 +15,7 @@ use nadavoria::{
     resolver::{Resolved, Resolver},
     romaji::Reader,
     shop,
+    skips::Skips,
 };
 
 fn live() -> Option<Arc<InnerTube>> {
@@ -275,4 +276,24 @@ fn a_tls_wire_survives_waiting_for_nothing() {
     wire.write_all(b"GET /robots.txt HTTP/1.1\r\nHost: www.youtube.com\r\nConnection: close\r\n\r\n").unwrap();
     let n = wire.read(&mut some).unwrap();
     assert!(some[..n].starts_with(b"HTTP/1.1 "), "{n}");
+}
+
+#[test]
+fn finds_what_is_not_music() {
+    let Some(yt) = live() else { return };
+    let d = tempfile::tempdir().unwrap();
+    let c = Catalog::new(yt.clone(), Arc::new(SignedOut));
+    let song = |i| if let Item::Track(t) = i { Some(t) } else { None };
+    let search = move |q: &str| Ok(c.search(q, Filter::Songs)?.into_iter().filter_map(song).collect());
+    let skips = Skips::open(yt, d.path().join("skips.json"), Box::new(search));
+    let video = |id: &str, title: &str, artist: &str| Track {
+        video_id: id.into(),
+        title: title.into(),
+        artist: artist.into(),
+        thumb: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
+        ..Track::default()
+    };
+    assert!(!skips.about(&video("Nskf70DMR60", "Sesi Potret", "eńau")).marks.is_empty());
+    let about = skips.about(&video("y_foL31LnYo", "Menari-nari", "Raim Laode"));
+    assert!(!about.marks.is_empty() || about.song.is_some_and(|s| s.duration_s < 300));
 }

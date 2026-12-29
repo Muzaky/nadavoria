@@ -42,6 +42,8 @@ One 15 MB program with no background service and no open port.
 
 - **Search and browse** songs, videos, albums, artists, playlists, podcasts and episodes. Results come as you type.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
+- **Only the music:** talking, scenes and silence in music videos are left out. For a video that nobody has marked yet,
+  the song's own recording plays, if YouTube Music has it. You can switch this off in Settings.
 - **Timed lyrics** that follow the song, in the player or in a small window that floats over other programs.
 - **Downloads** that play offline.
 - **Windows integration**: media keys, the media flyout, a tray icon, and control by keyboard throughout.
@@ -308,6 +310,9 @@ Nadavoria has no telemetry. It contacts:
   playlists change when you change them here. New playlists are private.
 - **betterlyrics.org and lrclib.net** when you open the lyrics. They receive the track's video ID, or its title,
   artist, album and length. They never receive your cookies.
+- **sponsor.ajay.app** ([SponsorBlock](https://sponsor.ajay.app)) when a music video is about to play, to learn which
+  parts are not music. It receives only the first five characters of a hash of the video's ID, which many videos share.
+  You can switch this off in **Settings → Playback**.
 - **Spotify**, only if you sign in to it, and only when you open something from it. Its web player API is asked directly
   for your Home, library and lists, using your sign-in and a short-lived code; nothing runs in the background, and
   nothing you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music
@@ -419,5 +424,8 @@ It is built with [Slint](https://slint.dev) (used under GPL-3.0),
 The other libraries have permissive licences such as MIT, Apache-2.0 and BSD. All of their texts are in
 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt),
 which the installer puts beside the program and the APK carries inside it.
+
+Which parts of a video are not music comes from [SponsorBlock](https://sponsor.ajay.app)'s community; its data is under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
 
 Nadavoria is an unofficial project and is not affiliated with YouTube, Google or Spotify.

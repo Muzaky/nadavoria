@@ -192,6 +192,19 @@ fn judge(want: &Track, got: &Track) -> Option<u32> {
     }
 }
 
+/// The song that a music video is of, when that has more than the song: a scene before it, or words after it.
+pub fn song_of(video: &Track, all: &[Track]) -> Option<Track> {
+    // The length is what differs, so nothing but the same name will do.
+    let same = Track { duration_s: 0, ..video.clone() };
+    let fits = |t: &&Track| {
+        t.duration_s >= 60
+            && t.video_id != video.video_id
+            && judge(&same, t).is_some()
+            && (video.duration_s == 0 || (t.duration_s + CLOSE..t.duration_s * 3).contains(&video.duration_s))
+    };
+    all.iter().find(fits).cloned()
+}
+
 /// The song that fits best, the first of those that fit as well.
 fn best<'a>(want: &Track, all: &'a [Track], refused: &[String]) -> Option<(u32, &'a Track)> {
     let fits = all.iter().filter(|t| !refused.contains(&t.video_id)).filter_map(|t| Some((judge(want, t)?, t)));
@@ -369,6 +382,21 @@ mod tests {
         assert_eq!(judge(&want, &t("Dance", "Y", 200)), None);
         let all = [t("a", "X", 210), t("a", "X", 200), t("A", "X", 200)];
         assert_eq!(best(&t("a", "X", 201), &all, &[]).unwrap().1, &all[1], "the nearest, and of those the first");
+    }
+
+    #[test]
+    fn a_longer_video_has_its_song() {
+        let video = t("Menari-nari", "Raim Laode", 389);
+        let song = t("Menari-Nari", "Raim Laode", 272);
+        let live = t("Menari-nari (Live)", "Raim Laode", 300);
+        let cover = t("Menari-nari", "Somebody", 272);
+        assert_eq!(song_of(&video, &[live.clone(), cover, song.clone()]), Some(song.clone()));
+        assert_eq!(song_of(&video, &[live]), None);
+        let video = |long| Track { duration_s: long, video_id: "v".into(), ..t("Menari-nari", "Raim laode", 0) };
+        assert_eq!(song_of(&video(0), std::slice::from_ref(&song)), Some(song.clone()));
+        assert_eq!(song_of(&video(275), std::slice::from_ref(&song)), None, "it has no more than the song");
+        assert_eq!(song_of(&video(200), std::slice::from_ref(&song)), None);
+        assert_eq!(song_of(&video(3600), &[song]), None, "a concert, or the song over and over");
     }
 
     #[test]

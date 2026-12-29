@@ -804,6 +804,10 @@ impl Ui {
             ui.change(|s| s.blend = on);
             ui.app.player.set_blend(on);
         });
+        on!(on_set_skip, |ui, on| {
+            ui.change(|s| s.skip = on);
+            ui.app.player.set_skip(on);
+        });
         on!(on_set_look_for_updates, |ui, on| {
             ui.change(|s| s.look_for_updates = on);
             if on {
@@ -2006,6 +2010,7 @@ impl Ui {
         p.set_close_to_tray(s.close_to_tray);
         p.set_endless(s.endless);
         p.set_blend(s.blend);
+        p.set_skip(s.skip);
         p.set_shows(s.shows as i32);
         p.set_discord(s.discord);
         p.set_discord_names_app(s.discord_names_app);
@@ -2567,6 +2572,8 @@ impl Ui {
         let t = s.track.clone().unwrap_or_default();
         n.set_any(!t.video_id.is_empty());
         n.set_id(t.video_id.as_str().into());
+        let video = self.app.player.skips.get().and_then(|s| s.video_of(&t.video_id));
+        n.set_video(video.unwrap_or(t.video_id.clone()).into());
         n.set_title(t.title.as_str().into());
         n.set_artist(t.artist.as_str().into());
         n.set_has_artist(t.artist_id.is_some());

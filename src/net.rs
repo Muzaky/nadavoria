@@ -35,6 +35,7 @@ pub struct Origins {
     pub lrclib: String,
     pub unison: String,
     pub better: String,
+    pub sponsor: String,
 }
 
 impl Default for Origins {
@@ -45,6 +46,7 @@ impl Default for Origins {
             lrclib: "https://lrclib.net".into(),
             unison: "https://unison.betterlyrics.org".into(),
             better: "https://api.betterlyrics.org".into(),
+            sponsor: "https://sponsor.ajay.app".into(),
         }
     }
 }
@@ -53,7 +55,7 @@ impl Origins {
     /// Everything at one address, for tests.
     pub fn all(base: &str) -> Origins {
         let base = || base.to_string();
-        Origins { www: base(), music: base(), lrclib: base(), unison: base(), better: base() }
+        Origins { www: base(), music: base(), lrclib: base(), unison: base(), better: base(), sponsor: base() }
     }
 }
 

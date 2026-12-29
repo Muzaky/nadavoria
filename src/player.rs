@@ -13,13 +13,14 @@ use std::{
 use crate::{
     account::Account,
     blend,
-    cache::Cache,
+    cache::{Cache, TrackFile},
     engine::{Cmd, Engine, Event, OutputFactory, Sound},
     error::{Error, Result},
     log,
     model::Track,
     queue::{Queue, Repeat},
     resolver::{Resolved, Resolver},
+    skips::{self, About, Skips},
     store::SavedState,
 };
 
@@ -129,6 +130,7 @@ struct Inner {
     generation: u64,
     upcoming: Option<Upcoming>,
     blend: bool,
+    skip: bool,
     failures: u32,
     /// Seconds of the current play that were heard, seeks left out.
     heard: f64,
@@ -148,6 +150,7 @@ pub struct Player {
     account: Arc<Account>,
     changed: Box<dyn Fn() + Send + Sync>,
     pub finder: OnceLock<Finder>,
+    pub skips: OnceLock<Skips>,
 }
 
 type Here = Box<dyn Fn(&Track) -> bool + Send>;
@@ -214,6 +217,7 @@ impl Player {
                 generation: 0,
                 upcoming: None,
                 blend: false,
+                skip: false,
                 failures: 0,
                 heard: 0.0,
                 reported: false,
@@ -228,6 +232,7 @@ impl Player {
                 account,
                 changed,
                 finder: OnceLock::new(),
+                skips: OnceLock::new(),
             }
         })
     }
@@ -250,6 +255,21 @@ impl Player {
             i.blend = on;
             i.upcoming = None;
             self.engine.send(Cmd::Next(None));
+        }
+    }
+
+    /// Whether what is not music in a song's video is left out.
+    pub fn set_skip(&self, on: bool) {
+        let mut i = self.lock();
+        if i.skip == on {
+            return;
+        }
+        // The next one is prepared anew, and may be another.
+        (i.skip, i.upcoming) = (on, None);
+        self.engine.send(Cmd::Next(None));
+        let now = i.queue.current().filter(|t| i.stage == Stage::Loaded && !i.live && self.cache.has(&t.video_id));
+        if let (Some(now), Some(me)) = (now.cloned(), self.me.upgrade()) {
+            worker("skips", move || drop(me.file(&now)));
         }
     }
 
@@ -632,11 +652,17 @@ impl Player {
 
     /// The track as YouTube Music has it; from then on the queue holds that one.
     fn found(&self, t: &Track) -> Result<Track> {
-        if !t.unmatched() {
-            return Ok(t.clone());
-        }
-        let find = self.finder.get().ok_or(Error::Unplayable("it is not from YouTube Music".into()))?;
-        let found = find(t)?;
+        let found = if t.unmatched() {
+            let find = self.finder.get().ok_or(Error::Unplayable("it is not from YouTube Music".into()))?;
+            find(t)?
+        } else {
+            // A download is there because somebody wants that one, and without a network there is no other.
+            let stays = self.lock().here.is_some() || self.cache.is_pinned(&t.video_id);
+            match self.about(t).song.filter(|_| !stays) {
+                Some(song) => song,
+                None => return Ok(t.clone()),
+            }
+        };
         let mut i = self.lock();
         i.queue.replace(&t.video_id, &found);
         i.queue_version += 1;
@@ -649,13 +675,25 @@ impl Player {
         Ok(found)
     }
 
+    fn about(&self, t: &Track) -> About {
+        let skips = self.skips.get().filter(|_| self.lock().skip);
+        skips.map_or_else(About::default, |s| s.about(t))
+    }
+
+    /// The track's file, which knows what to leave out of it.
+    fn file(&self, t: &Track) -> Result<Arc<TrackFile>> {
+        let file = self.cache.track(t, &self.resolver)?;
+        file.skip(skips::parts(&self.about(t).marks, file.duration_ms() as f64 / 1e3));
+        Ok(file)
+    }
+
     fn sound(&self, track: &Track) -> Result<Sound> {
         if !self.cache.has(&track.video_id)
             && let Resolved::Live { manifest } = self.resolver.resolve(&track.video_id)?
         {
             return Ok(Sound::Live(Arc::new(self.resolver.live(&manifest)?)));
         }
-        self.cache.track(track, &self.resolver).map(Sound::File)
+        self.file(track).map(Sound::File)
     }
 
     /// The current track does not play. One that never will is skipped; for the others the user
@@ -699,7 +737,7 @@ impl Player {
         let (generation, off) = (u.generation, u.off.0.clone());
         if fetch && !u.fetching {
             u.fetching = true;
-            worker("next", move || match me.found(&next).and_then(|t| me.cache.track(&t, &me.resolver)) {
+            worker("next", move || match me.found(&next).and_then(|t| me.file(&t)) {
                 Ok(file) => {
                     let waits = |i: &Inner| i.upcoming.as_ref().is_some_and(|u| u.generation == generation);
                     let i = me.lock();
@@ -709,7 +747,7 @@ impl Player {
                     drop(i);
                     let Some(before) = before else { return };
                     // Without one, the songs follow each other without a gap.
-                    let how = me.cache.track(&before, &me.resolver).and_then(|b| blend::between(&b, &file, &off));
+                    let how = me.file(&before).and_then(|b| blend::between(&b, &file, &off));
                     let i = me.lock();
                     match how {
                         _ if !waits(&i) => {}
@@ -992,6 +1030,48 @@ mod tests {
         r.p.jump(0);
         wait_for("the first again", || r.playing(A));
         assert_eq!(asked.load(Relaxed), 3);
+    }
+
+    /// `v` is a video with 2 s before the music and 3 s after it, `u` one that nobody marked.
+    fn marked() -> Rig {
+        let r = rig(SavedState::default(), false, |r| {
+            let part = |a, b| {
+                let p = [a, b];
+                serde_json::json!({"category": "music_offtopic", "actionType": "skip", "segment": p, "videoDuration": 12})
+            };
+            r.path.contains("/api/skipSegments").then(|| {
+                Resp::json(&serde_json::json!([{"videoID": "v".repeat(11), "segments": [part(0, 2), part(9, 12)]}]))
+            })
+        });
+        let yt = Arc::new(InnerTube::new(Http::new(None).unwrap(), Origins::all(&r.s.base)));
+        let song = |_: &str| Ok(vec![Track { duration_s: 100, title: "title u".into(), artist: "X".into(), ..t('a') }]);
+        let _ = r.p.skips.set(Skips::open(yt, r._d.path().join("skips.json"), Box::new(song)));
+        r.p.set_skip(true);
+        r
+    }
+    fn video(c: char) -> Track {
+        Track { thumb: "https://i.ytimg.com/vi/x/hqdefault.jpg".into(), artist: "X".into(), duration_s: 0, ..t(c) }
+    }
+
+    #[test]
+    fn what_is_not_music_is_left_out() {
+        let r = marked();
+        r.p.play_all(vec![video('v'), t('b'), video('v')], 0);
+        wait_for("the end", || r.p.snapshot().index == Some(2) && !r.p.snapshot().playing);
+        assert!((r.heard() - 26.6).abs() < 0.3, "{}", r.heard());
+        assert_eq!(r.card.rates.lock().unwrap().len(), 1, "no gap");
+    }
+
+    #[test]
+    fn the_song_plays_for_a_video_that_nobody_marked() {
+        let r = marked();
+        r.p.play_all(vec![video('u'), video('v'), video('u')], 0);
+        wait_for("the song", || r.playing(A));
+        wait_for("the end", || r.p.snapshot().index == Some(2) && !r.p.snapshot().playing);
+        assert_eq!((r.now().as_str(), r.asked("uuuuuuuuuuu")), (A, 0));
+        r.p.set_skip(false);
+        r.p.play_all(vec![video('u')], 0);
+        wait_for("the video", || r.playing("uuuuuuuuuuu"));
     }
 
     #[test]

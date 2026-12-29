@@ -10,7 +10,7 @@ global Last {
 component TrackRow inherits Rectangle {
     in property <Row> data;
     property <bool> in-queue: Page.nav == Nav.queue;
-    property <bool> current: root.in-queue ? Now.index == root.data.index : Now.any && Now.id == root.data.id;
+    property <bool> current: root.in-queue ? Now.index == root.data.index : Now.any && (Now.id == root.data.id || Now.video == root.data.id);
     property <length> art: min(root.height - 14px, 64px);
     callback seen();
     // Buttons that only matter to who points at the row; the menu opens without them, too.
@@ -205,7 +205,7 @@ component TrackRow inherits Rectangle {
 component CardView inherits Rectangle {
     in property <CardData> card;
     property <bool> song: root.card.id != "";
-    property <bool> current: root.song && Now.any && Now.id == root.card.id;
+    property <bool> current: root.song && Now.any && (Now.id == root.card.id || Now.video == root.card.id);
     callback clicked;
     callback act(Do);
     callback seen(bool);

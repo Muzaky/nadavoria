@@ -148,7 +148,7 @@ component Small inherits VerticalLayout {
 component TrackRow inherits Rectangle {
     in property <Row> data;
     property <bool> in-queue: Page.nav == Nav.queue;
-    property <bool> current: root.in-queue ? Now.index == root.data.index : Now.any && Now.id == root.data.id;
+    property <bool> current: root.in-queue ? Now.index == root.data.index : Now.any && (Now.id == root.data.id || Now.video == root.data.id);
     // Cannot be played without a network.
     property <bool> away: Phone.offline && !root.data.here;
     property <length> dx: swipe.current-position.x - swipe.pressed-position.x;
@@ -338,7 +338,7 @@ component CardView inherits Rectangle {
     in property <int> block;
     in property <int> index;
     property <bool> song: root.card.id != "";
-    property <bool> current: root.song && Now.any && Now.id == root.card.id;
+    property <bool> current: root.song && Now.any && (Now.id == root.card.id || Now.video == root.card.id);
     property <bool> held;
     // Flicked too quickly for the strip to see it move: which way.
     callback flicked(int);

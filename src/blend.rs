@@ -304,26 +304,31 @@ pub struct Blend {
 }
 
 /// Songs shorter than this are left as they are, in seconds: a blend would be most of them.
-const SHORT: u64 = 20;
+const SHORT: f64 = 20.0;
 
 /// How `a` goes over into `b`. It waits for both to be there, and reads a part of each.
 pub fn between(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) -> Result<Option<Blend>> {
-    if a.duration_ms().min(b.duration_ms()) < SHORT * 1000 {
+    // What is not music before and after them does not count.
+    let ((begin, end), (into, until)) = (a.music(), b.music());
+    if (end - begin).min(until - into) < SHORT {
         return Ok(None);
     }
-    let look = |f: &Arc<TrackFile>, from: f64, most: f64| -> Result<(Sketch, f64)> {
+    let look = |f: &Arc<TrackFile>, from: f64, to: f64| -> Result<(Sketch, f64)> {
         let mut d = Sound::File(f.clone()).open(cancel)?;
         let at = if from > 0.0 { d.seek(Duration::from_secs_f64(from))?.as_secs_f64() } else { 0.0 };
         let (mut s, mut buf) = (Sketch::new(d.rate()), vec![]);
-        while (s.level.len() as f64) < most / STEP && d.next(&mut buf)? {
+        while (s.level.len() as f64) < (to - at) / STEP && d.next(&mut buf)? {
             s.add(&buf);
         }
         f.failure().map_or(Ok((s, at)), |why| Err(Error::Refused(why)))
     };
     // The next song's start is there first, and tells soonest that it cannot be had.
-    let (start, _) = look(b, 0.0, START)?;
-    let (end, at) = look(a, a.duration_ms() as f64 / 1e3 - END, END * 1.2)?;
-    Ok(Some(blend(&end, at, &start)).filter(|b| b.long > 0.0))
+    let (start, into) = look(b, into, into + START)?;
+    // A little more than there should be, in case its length is not told right.
+    let more = if end * 1e3 < a.duration_ms() as f64 { 0.0 } else { END * 0.2 };
+    let (end, at) = look(a, end - END, end + more)?;
+    let how = blend(&end, at, &start);
+    Ok(Some(Blend { into: into + how.into, ..how }).filter(|b| b.long > 0.0))
 }
 
 /// `end` begins `at` seconds into the first song and goes to its end; `start` is the beginning of the next.

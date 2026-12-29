@@ -15,6 +15,7 @@ use crate::{
     net::{Http, Origins, usable_proxy},
     player::Player,
     resolver::Resolver,
+    skips::Skips,
     spotify::Spotify,
     store::{Paths, Settings, read_json},
     ui::{self, App},
@@ -53,16 +54,19 @@ pub fn start(paths: Paths) -> Result<()> {
         Box::new(ui::player_changed),
     );
     player.set_blend(settings.blend);
+    player.set_skip(settings.skip);
     if let Some(note) = proxy_note.map(String::from).or(cache_note) {
         player.say(&note);
     }
     let catalog = Catalog::new(yt.clone(), account.clone());
     let ask = Catalog::new(yt.clone(), Arc::new(SignedOut));
-    let search = move |q: &str| {
+    let search = Arc::new(move |q: &str| {
         let song = |i| if let Item::Track(t) = i { Some(t) } else { None };
         Ok(ask.search(q, Filter::Songs)?.into_iter().filter_map(song).collect())
-    };
-    let matcher = Arc::new(Matcher::open(paths.data.join("matches.json"), Box::new(search)));
+    });
+    let find = search.clone();
+    let _ = player.skips.set(Skips::open(yt.clone(), paths.data.join("skips.json"), Box::new(move |q| find(q))));
+    let matcher = Arc::new(Matcher::open(paths.data.join("matches.json"), Box::new(move |q| search(q))));
     let finder = matcher.clone();
     let _ = player.finder.set(Box::new(move |t| finder.find(t)));
     let spotify = Spotify::open(&paths.data);

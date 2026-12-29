@@ -77,6 +77,15 @@ impl Sound {
         }
     }
 
+    fn file(&self) -> Option<&Arc<TrackFile>> {
+        if let Sound::File(f) = self { Some(f) } else { None }
+    }
+
+    /// Where it begins when somebody wants it from `at`, in seconds: what is not music there is left out.
+    fn begins(&self, at: f64) -> f64 {
+        self.file().and_then(|f| f.next_skip(at, at)).filter(|s| s.0 <= at).map_or(at, |s| s.1)
+    }
+
     fn failure(&self) -> Option<String> {
         match self {
             Sound::File(f) => f.failure(),
@@ -553,8 +562,12 @@ impl State {
                 self.next = None;
             }
             let duration = Duration::from_millis(track.duration_ms());
+            let new = s.generation != generation;
             (s.generation, s.track, s.base, s.base_frame) = (generation, Sound::File(track), base, frame);
-            (self.on)(Event::Started { generation, duration });
+            // Otherwise it only went on elsewhere.
+            if new {
+                (self.on)(Event::Started { generation, duration });
+            }
         }
         let finished = line.done && played >= line.written;
         drop(line);
@@ -639,6 +652,12 @@ impl Voice {
         Ok(true)
     }
 
+    /// Takes nothing more from the song.
+    fn end(&mut self) {
+        self.ready.clear();
+        (self.used, self.over) = (0, true);
+    }
+
     /// Puts the next `frames` into `to`, silence after the end.
     fn take(&mut self, frames: usize, to: &mut Vec<f32>) -> Result<()> {
         to.clear();
@@ -700,6 +719,9 @@ impl Desk {
 const LEAST: f64 = 1.0;
 const LATE: f64 = 8.0;
 
+/// How long the song takes to go over what is not music, in seconds, and to go out before it.
+const JUMP: f64 = 0.3;
+
 /// A decode thread's job.
 struct Work {
     id: u64,
@@ -725,6 +747,7 @@ impl Work {
 
     fn play(&mut self, at: Duration) -> Result<()> {
         let mut decoder = self.track.open(&self.cancel)?;
+        let at = Duration::from_secs_f64(self.track.begins(at.as_secs_f64()));
         // A live stream goes on from its edge.
         let at = if at.is_zero() || matches!(self.track, Sound::Live(_)) { at } else { decoder.seek(at)? };
         let rate = decoder.rate();
@@ -733,13 +756,37 @@ impl Work {
         let mut voice = Voice::new(decoder, None);
         // Where in the song the frame `first` is.
         let (mut base, mut first) = (at.as_secs_f64(), 0);
+        // Where in it the listener came in.
+        let mut from = base;
         loop {
             while voice.more()? {
+                if let Some((frames, how, last)) = self.jumps(from, base, first, rate, voice.left().len() as u64 / 2) {
+                    let until = voice.used + frames as usize * 2;
+                    self.put(&mut ring, &voice.ready[voice.used..until])?;
+                    voice.used = until;
+                    if last {
+                        let (mut out, frames) = (vec![], (JUMP * rate as f64) as usize);
+                        voice.take(frames, &mut out)?;
+                        let left = |i: usize| 1.0 - i as f32 / frames as f32;
+                        out.as_chunks_mut::<2>()
+                            .0
+                            .iter_mut()
+                            .enumerate()
+                            .for_each(|(i, f)| *f = f.map(|x| x * left(i)));
+                        self.put(&mut ring, &out)?;
+                        voice.end();
+                    } else if let Some(file) = self.track.file().cloned() {
+                        from = how.into;
+                        (base, first) = self.blend(&mut ring, &mut voice, (self.generation, file, how), rate)?;
+                    }
+                    continue;
+                }
                 match self.meets(base, first, rate, voice.left().len() as u64 / 2) {
                     Some((frames, next)) => {
                         let until = voice.used + frames as usize * 2;
                         self.put(&mut ring, &voice.ready[voice.used..until])?;
                         voice.used = until;
+                        from = next.2.into;
                         (base, first) = self.blend(&mut ring, &mut voice, next, rate)?;
                     }
                     None => {
@@ -751,11 +798,22 @@ impl Work {
             if let Some(why) = self.track.failure() {
                 return Err(Error::Refused(why));
             }
-            let decoder = self.follow()?;
+            let (decoder, at) = self.follow()?;
             let turn = (decoder.rate() != rate).then(|| Rate::new(decoder.rate(), rate));
             voice = Voice::new(decoder, turn);
-            (base, first) = (0.0, self.line.0.lock().unwrap().written);
+            (base, first, from) = (at, self.line.0.lock().unwrap().written, at);
         }
+    }
+
+    /// Whether a part that is not music begins within the coming `frames`, or has begun: after how many, how the
+    /// song goes over it, and whether it is the last one. `from` is where the listener came in.
+    fn jumps(&self, from: f64, base: f64, first: u64, rate: u32, frames: u64) -> Option<(u64, Blend, bool)> {
+        let file = self.track.file()?;
+        let now = base + (self.line.0.lock().unwrap().written - first) as f64 / rate as f64;
+        let (start, end) = file.next_skip(from, now)?;
+        let after = ((start - now).max(0.0) * rate as f64) as u64;
+        let how = Blend { out: start.max(now), into: end, long: JUMP, turn: JUMP, speed: 1.0 };
+        (after < frames).then_some((after, how, end * 1e3 >= file.duration_ms() as f64))
     }
 
     /// Whether the next song comes in within the coming `frames`: after how many, and how.
@@ -772,7 +830,7 @@ impl Work {
             // Late, as after a jump to near the end: at once, in the time that is left, and without the beat.
             let now = how.out - after as f64 / rate as f64;
             let left = how.out + how.long - now;
-            let long = if left >= LEAST { left } else { (self.track.duration().as_secs_f64() - now).min(LATE) };
+            let long = if left >= LEAST { left } else { (self.track.file()?.music().1 - now).min(LATE) };
             if long < LEAST {
                 return None;
             }
@@ -800,7 +858,10 @@ impl Work {
         let frame = {
             let mut l = self.line.0.lock().unwrap();
             let Ok((_, at)) = &opened else { return Ok((how.out, l.written)) };
-            l.next = None;
+            // The song may only go on elsewhere.
+            if generation != self.generation {
+                l.next = None;
+            }
             // As if it had always been at its own speed: that is where it is once it has come back to it.
             // shortcut: until then the place shown is wrong by up to a second, matters when lyrics begin at once
             let base = at + (how.speed - 1.0) * (how.long + EASE / 2.0);
@@ -853,8 +914,8 @@ impl Work {
         }
     }
 
-    /// Waits at the end of a track for one to go on with, opened.
-    fn follow(&mut self) -> Result<Decoder> {
+    /// Waits at the end of a track for one to go on with, opened, and says where that begins.
+    fn follow(&mut self) -> Result<(Decoder, f64)> {
         let line = self.line.clone();
         let mut l = line.0.lock().unwrap();
         l.done = true;
@@ -870,7 +931,11 @@ impl Work {
             tried = Some(generation);
             drop(l);
             let track = Sound::File(track);
-            let opened = track.open(&self.cancel);
+            let opened = track.open(&self.cancel).and_then(|mut d| {
+                let at = track.begins(0.0);
+                let at = if at > 0.0 { d.seek(Duration::from_secs_f64(at))?.as_secs_f64() } else { 0.0 };
+                Ok((d, at))
+            });
             l = line.0.lock().unwrap();
             if l.next.as_ref().is_some_and(|n| n.0 == generation)
                 && let Ok(d) = opened
@@ -879,7 +944,7 @@ impl Work {
                 l.done = false;
                 let frame = l.written;
                 if let Sound::File(f) = &track {
-                    l.follows.push_back((frame, 0.0, generation, f.clone()));
+                    l.follows.push_back((frame, d.1, generation, f.clone()));
                 }
                 (self.generation, self.track) = (generation, track);
                 return Ok(d);
@@ -1309,6 +1374,33 @@ mod tests {
         r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0 }));
         wait_for("the end", || r.ended() == 1);
         near(r.heard() / 48000.0, 12.5, 0.1);
+    }
+
+    #[test]
+    fn parts_that_are_not_music_are_jumped_over() {
+        let r = rig();
+        let t = tone("webm");
+        // At the start, in the middle and at the end: 1 to 4 and 6 to 10 are left.
+        t.skip(vec![(0.0, 1.0), (4.0, 6.0), (10.0, 12.0)]);
+        r.load(1, &t, 0.0, true);
+        r.e.send(Cmd::Next(Some((2, t.clone()))));
+        wait_for("the end", || r.ended() == 1);
+        // Where one is left, the parts on both sides are heard at once for a moment.
+        near(r.heard() / 48000.0, 14.0, 0.7);
+        assert!(r.started(1) && r.started(2));
+        let at = r.positions();
+        assert!(at.iter().all(|p| !(0.05..0.95).contains(p) && !(4.6..5.9).contains(p) && *p < 10.4), "{at:?}");
+        assert_eq!(r.card.rates.lock().unwrap().len(), 1, "no gap");
+    }
+
+    #[test]
+    fn a_place_somebody_chose_in_such_a_part_is_heard() {
+        let r = rig();
+        let t = tone("webm");
+        t.skip(vec![(8.0, 12.0)]);
+        r.load(1, &t, 9.0, true);
+        wait_for("the end", || r.ended() == 1);
+        near(r.heard() / 48000.0, 3.0, 0.1);
     }
 
     #[test]

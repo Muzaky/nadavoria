@@ -23,6 +23,7 @@ use crate::{
     log,
     model::Track,
     resolver::{Resolved, Resolver, Stream},
+    skips::EDGE,
     store::{read_json, write_json},
 };
 
@@ -69,6 +70,8 @@ pub struct TrackFile {
     part: PathBuf,
     state: Mutex<State>,
     changed: Condvar,
+    /// Parts to jump over, in seconds.
+    skips: Mutex<Vec<(f64, f64)>>,
 }
 
 impl Drop for TrackFile {
@@ -94,6 +97,7 @@ impl TrackFile {
             part: PathBuf::new(),
             state: Mutex::new(state),
             changed: Condvar::new(),
+            skips: Mutex::default(),
         })
     }
 
@@ -111,6 +115,7 @@ impl TrackFile {
             part,
             state: Mutex::new(state),
             changed: Condvar::new(),
+            skips: Mutex::default(),
         })
     }
 
@@ -147,6 +152,24 @@ impl TrackFile {
     /// 0 when unknown.
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
+    }
+
+    /// Says which parts are jumped over from now on: apart from each other, and in order.
+    pub fn skip(&self, parts: Vec<(f64, f64)>) {
+        *self.skips.lock().unwrap() = parts;
+    }
+
+    /// The first of them that somebody comes upon who is at `now` and has listened since `from`. Who chose a place
+    /// inside of one hears it.
+    pub fn next_skip(&self, from: f64, now: f64) -> Option<(f64, f64)> {
+        self.skips.lock().unwrap().iter().find(|s| from <= s.0 + EDGE && now < s.1).copied()
+    }
+
+    /// Where the music begins and ends, in seconds.
+    pub fn music(&self) -> (f64, f64) {
+        let (skips, long) = (self.skips.lock().unwrap(), self.duration_ms as f64 / 1e3);
+        let begin = skips.first().filter(|s| s.0 <= 0.0).map_or(0.0, |s| s.1);
+        (begin, skips.last().filter(|s| s.1 >= long).map_or(long, |s| s.0))
     }
 
     pub fn progress(&self) -> f32 {

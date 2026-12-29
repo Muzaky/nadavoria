@@ -127,6 +127,7 @@ export global Prefs {
     in property <bool> close-to-tray;
     in property <bool> endless;
     in property <bool> blend;
+    in property <bool> skip;
     in property <bool> discord;
     // The short status there is the app, not the song.
     in property <bool> discord-names-app;
@@ -147,6 +148,8 @@ export global Prefs {
 export global Now {
     in property <bool> any;
     in property <string> id;
+    // The video that the song plays for, or the song itself.
+    in property <string> video;
     in property <int> index: -1;
     in property <string> title;
     in property <string> artist;
@@ -310,6 +313,7 @@ export global Backend {
     callback set-close-to-tray(bool);
     callback set-endless(bool);
     callback set-blend(bool);
+    callback set-skip(bool);
     callback set-discord(bool);
     callback set-discord-names-app(bool);
     callback set-look-for-updates(bool);

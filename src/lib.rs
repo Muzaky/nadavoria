@@ -32,6 +32,7 @@ pub mod selftest;
 pub mod shop;
 #[cfg(windows)]
 pub mod signin;
+pub mod skips;
 pub mod spotify;
 pub mod store;
 pub mod stretch;
