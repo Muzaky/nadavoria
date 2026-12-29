@@ -115,6 +115,7 @@ impl Shows {
 #[serde(default)]
 pub struct Settings {
     pub quality: Quality,
+    pub equalizer: crate::equalizer::Equalizer,
     pub cache_dir: Option<PathBuf>,
     pub cache_limit_mb: u32,
     pub proxy: String,
@@ -163,6 +164,7 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             quality: Quality::Best,
+            equalizer: Default::default(),
             cache_dir: None,
             cache_limit_mb: 2048,
             proxy: String::new(),

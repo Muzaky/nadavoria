@@ -57,6 +57,7 @@ pub fn start(paths: Paths) -> Result<()> {
     );
     player.set_blend(settings.blend);
     player.set_skip(settings.skip);
+    player.set_equalizer(settings.equalizer);
     if let Some(note) = proxy_note.map(String::from).or(cache_note) {
         player.say(&note);
     }

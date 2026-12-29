@@ -1,5 +1,5 @@
 //! Playback. The engine thread owns the output and takes commands; a decode thread per track fills
-//! a ring; the sound card's callback only empties it.
+//! a ring. The sound card's callback applies the equalizer and volume as it empties the ring.
 
 use std::{
     collections::VecDeque,
@@ -15,6 +15,7 @@ use crate::{
     blend::Blend,
     cache::TrackFile,
     decode::Decoder,
+    equalizer::{Filter, Gains},
     error::{Error, Result},
     formats::Container,
     live::Live,
@@ -37,6 +38,8 @@ const UNKNOWN: i64 = i64::MIN;
 #[derive(Default)]
 pub struct Shared {
     volume: AtomicU32,
+    // All six gains change together on a preset switch.
+    bands: AtomicU64,
     /// Frames heard.
     played: AtomicU64,
     failed: AtomicBool,
@@ -50,6 +53,13 @@ pub struct Shared {
 pub fn now_us() -> i64 {
     static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     START.elapsed().as_micros() as i64
+}
+
+impl Shared {
+    fn gains(&self) -> Gains {
+        let bytes = self.bands.load(Relaxed).to_ne_bytes();
+        std::array::from_fn(|i| bytes[i] as i8)
+    }
 }
 
 pub trait Output {
@@ -125,6 +135,7 @@ pub enum Cmd {
     Bend(i32),
     /// Whether to tell what is heard, for a room.
     Tell(bool),
+    Equalizer(Gains),
     Stop,
 }
 
@@ -163,12 +174,14 @@ pub struct Tap {
     ring: rtrb::Consumer<f32>,
     shared: Arc<Shared>,
     rate: u32,
+    filter: Filter,
     bent: Option<Bent>,
 }
 
 impl Tap {
     pub fn new(rate: u32, ring: rtrb::Consumer<f32>, shared: Arc<Shared>) -> Tap {
-        Tap { ring, shared, rate, bent: None }
+        let filter = Filter::new(rate, shared.gains());
+        Tap { ring, shared, rate, filter, bent: None }
     }
 
     /// Fills `out`, which is heard after `delay`, from the ring, and with silence what is missing.
@@ -182,9 +195,14 @@ impl Tap {
             None => {
                 let (got, missing) = self.ring.pop_partial_slice(out);
                 missing.fill(0.0);
+                self.filter.process(self.shared.gains(), got);
                 got.len() as u64 / 2
             }
-            Some(b) => b.fill(&mut self.ring, bend, out),
+            Some(b) => {
+                let taken = b.fill(&mut self.ring, bend, out);
+                self.filter.process(self.shared.gains(), out);
+                taken
+            }
         };
         let volume = f32::from_bits(self.shared.volume.load(Relaxed));
         out.iter_mut().for_each(|s| *s *= volume);
@@ -428,6 +446,11 @@ impl State {
             Cmd::Volume(v) => self.shared.volume.store((v * v).clamp(0.0, 1.0).to_bits(), Relaxed),
             Cmd::Bend(by) => self.shared.bend.store(by, Relaxed),
             Cmd::Tell(on) => self.tell = on,
+            Cmd::Equalizer(gains) => {
+                let mut bytes = [0; 8];
+                bytes[..6].copy_from_slice(&gains.map(|db| db as u8));
+                self.shared.bands.store(u64::from_ne_bytes(bytes), Relaxed);
+            }
             Cmd::Stop => {
                 (self.session, self.next, self.playing) = (None, None, false);
                 self.buffer(false);
@@ -447,7 +470,8 @@ impl State {
         self.session = None;
         // A new one: the old output's callback may still count for a moment.
         let volume = self.shared.volume.load(Relaxed);
-        self.shared = Arc::new(Shared { volume: volume.into(), ..Shared::default() });
+        let bands = self.shared.bands.load(Relaxed);
+        self.shared = Arc::new(Shared { volume: volume.into(), bands: bands.into(), ..Shared::default() });
         self.ids += 1;
         let now = Instant::now();
         let line = Arc::new((
@@ -1073,7 +1097,8 @@ pub mod fake {
                     let before = sh.played.load(Relaxed);
                     let mut buf = vec![0.0; n * 2];
                     tap.fill(&mut buf, Duration::ZERO);
-                    let new = (sh.played.load(Relaxed) - before) as usize;
+                    // Played a little faster, it takes more than it fills.
+                    let new = ((sh.played.load(Relaxed) - before) as usize).min(n);
                     let mut heard = card.heard.lock().unwrap();
                     heard.extend_from_slice(&buf[..new * 2]);
                     let limit = card.fail_at.load(Relaxed);
@@ -1434,6 +1459,23 @@ mod tests {
         r.e.send(Cmd::Play);
         wait_for("the end", || r.ended() == 1);
         near(r.heard() / 48000.0, 7.0, 0.05);
+    }
+
+    #[test]
+    fn equalizer_survives_a_load_and_can_be_bypassed() {
+        let r = rig();
+        let energy = |generation, gains| {
+            r.card.heard.lock().unwrap().clear();
+            r.e.send(Cmd::Equalizer(gains));
+            r.load(generation, &tone("webm"), 11.0, true);
+            wait_for("the end", || r.ended() == generation as usize);
+            let samples = r.card.heard.lock().unwrap();
+            samples.iter().skip(4800).map(|x| x * x).sum::<f32>()
+        };
+        // The fixture is a 440 Hz sine.
+        let cut = energy(1, [0, 0, -12, 0, 0, 0]);
+        let flat = energy(2, [0; 6]);
+        assert!(cut > 0.0 && cut < flat * 0.12);
     }
 
     #[test]
