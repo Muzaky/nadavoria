@@ -158,16 +158,6 @@ fn prepare(heard: f64, left: f64) -> (bool, bool) {
     (resolve, heard >= 10.0 || resolve && left < 10.0)
 }
 
-/// Whether a song may go over into the next: not into itself, and not within an album, whose songs may be made to
-/// follow each other.
-fn blends(a: &Track, b: &Track, shuffled: bool) -> bool {
-    let album = match (&a.album_id, &b.album_id) {
-        (Some(a), Some(b)) => a == b,
-        _ => !a.album.is_empty() && a.album == b.album,
-    };
-    a.video_id != b.video_id && (shuffled || !album)
-}
-
 /// Seconds after which YouTube Music counts a play.
 fn counts_after(duration: f64) -> f64 {
     if duration > 0.0 { (duration / 2.0).min(30.0) } else { 30.0 }
@@ -704,7 +694,7 @@ impl Player {
             let id = next.video_id.clone();
             i.upcoming = Some(Upcoming { generation, id, resolving: false, fetching: false, off: Off::default() });
         }
-        let before = i.queue.current().filter(|c| i.blend && blends(c, &next, i.queue.shuffle)).cloned();
+        let before = i.queue.current().filter(|_| i.blend).cloned();
         let (Some(u), Some(me)) = (&mut i.upcoming, self.me.upgrade()) else { return };
         let (generation, off) = (u.generation, u.off.0.clone());
         if fetch && !u.fetching {
@@ -721,10 +711,11 @@ impl Player {
                     // Without one, the songs follow each other without a gap.
                     let how = me.cache.track(&before, &me.resolver).and_then(|b| blend::between(&b, &file, &off));
                     let i = me.lock();
-                    if let Ok(Some(how)) = how
-                        && waits(&i)
-                    {
-                        me.engine.send(Cmd::Blend(generation, how));
+                    match how {
+                        _ if !waits(&i) => {}
+                        Ok(Some(how)) => me.engine.send(Cmd::Blend(generation, how)),
+                        Ok(None) => {}
+                        Err(e) => log::line(&format!("not blended: {e}")),
                     }
                 }
                 // It is tried again, and reported, when its turn comes.
@@ -1010,24 +1001,6 @@ mod tests {
         r.p.play_all("xb".chars().map(theirs).collect(), 0);
         wait_for("the second", || r.playing(B));
         assert_eq!(r.p.snapshot().message, "Skipped “title x”: not there");
-    }
-
-    #[test]
-    fn an_album_in_its_order_is_not_blended() {
-        let t = |id: &str, album: &str, album_id: Option<&str>| Track {
-            video_id: id.into(),
-            album: album.into(),
-            album_id: album_id.map(Into::into),
-            ..Track::default()
-        };
-        let a = t("a", "One", Some("1"));
-        assert!(blends(&a, &t("b", "Two", Some("2")), false));
-        assert!(!blends(&a, &t("b", "One", Some("1")), false));
-        assert!(blends(&a, &t("b", "One", Some("1")), true));
-        assert!(!blends(&a, &t("b", "One", None), false));
-        assert!(blends(&t("a", "", None), &t("b", "", None), false));
-        // On repeat.
-        assert!(!blends(&a, &a, true));
     }
 
     #[test]

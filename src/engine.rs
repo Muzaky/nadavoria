@@ -696,6 +696,10 @@ impl Desk {
     }
 }
 
+/// A blend that comes too late for its place is at least and at most this long, in seconds.
+const LEAST: f64 = 1.0;
+const LATE: f64 = 8.0;
+
 /// A decode thread's job.
 struct Work {
     id: u64,
@@ -757,15 +761,24 @@ impl Work {
     /// Whether the next song comes in within the coming `frames`: after how many, and how.
     fn meets(&self, base: f64, first: u64, rate: u32, frames: u64) -> Option<(u64, Coming)> {
         let mut l = self.line.0.lock().unwrap();
-        let (generation, how) = l.blend?;
+        let (generation, mut how) = l.blend?;
         let after = ((how.out - base) * rate as f64).round() as i64 - (l.written - first) as i64;
         if after >= frames as i64 {
             return None;
         }
-        // Now, or too late.
         l.blend = None;
-        let (_, track) = l.next.clone().filter(|n| n.0 == generation && after >= 0)?;
-        Some((after as u64, (generation, track, how)))
+        let (_, track) = l.next.clone().filter(|n| n.0 == generation)?;
+        if after < 0 {
+            // Late, as after a jump to near the end: at once, in the time that is left, and without the beat.
+            let now = how.out - after as f64 / rate as f64;
+            let left = how.out + how.long - now;
+            let long = if left >= LEAST { left } else { (self.track.duration().as_secs_f64() - now).min(LATE) };
+            if long < LEAST {
+                return None;
+            }
+            how = Blend { out: now, long, turn: how.turn.min(long), speed: 1.0, ..how };
+        }
+        Some((after.max(0) as u64, (generation, track, how)))
     }
 
     /// Lets `voice` go over into the next song, and says where that one is at which frame. If it cannot be
@@ -1273,14 +1286,29 @@ mod tests {
     }
 
     #[test]
-    fn a_blend_that_comes_too_late_is_left_out() {
+    fn a_blend_that_comes_late_begins_at_once() {
+        // From 5 s, where it should have begun at 4; and from 9 s, where it should be over.
+        for (from, least, most) in [(5.0, 11.0, 15.0), (9.0, 11.0, 13.0)] {
+            let r = rig();
+            let t = tone("webm");
+            r.load(1, &t, from, true);
+            r.e.send(Cmd::Next(Some((2, t.clone()))));
+            r.e.send(Cmd::Blend(2, Blend { out: 4.0, into: 1.0, long: 4.0, turn: 4.0, speed: 1.02 }));
+            wait_for("the end", || r.ended() == 1);
+            let heard = r.heard() / 48000.0;
+            assert!((least - 0.1..most).contains(&heard), "{from}: {heard}");
+        }
+    }
+
+    #[test]
+    fn at_the_very_end_it_is_too_late_to_blend() {
         let r = rig();
         let t = tone("webm");
-        r.load(1, &t, 9.0, true);
+        r.load(1, &t, 11.5, true);
         r.e.send(Cmd::Next(Some((2, t.clone()))));
         r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0 }));
         wait_for("the end", || r.ended() == 1);
-        near(r.heard() / 48000.0, 15.0, 0.1);
+        near(r.heard() / 48000.0, 12.5, 0.1);
     }
 
     #[test]

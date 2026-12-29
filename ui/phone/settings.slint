@@ -385,7 +385,7 @@ export component SettingsView inherits Flickable {
             }
             Toggle {
                 text: "Blend songs";
-                note: "Each song flows into the next, on the beat when their tempos match. An album plays as it was made.";
+                note: "Each song flows into the next, on the beat when their tempos match.";
                 on: Prefs.blend;
                 clicked => { Backend.set-blend(!Prefs.blend); }
             }

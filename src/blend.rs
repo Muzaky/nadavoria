@@ -30,10 +30,11 @@ const SURE: f64 = 2.6;
 /// The beats that both are heard for: four bars, or two of a slow song, for which four last longer than `LONG`.
 const BEATS: f64 = 16.0;
 const LONG: f64 = 10.0;
-/// The beats that the first one leaves in when the next has another tempo and only its first bar can meet.
-const HAND_OVER: f64 = 4.0;
+/// When the next has another tempo only its first beat can meet one: both are heard for the bars that last so many
+/// seconds. Less sounds like no blend at all, and more like two songs at once.
+const HAND_OVER: f64 = 5.0;
 /// How long both are heard when there is no beat to go by.
-const PLAIN: f64 = 5.0;
+const PLAIN: f64 = 8.0;
 /// Below this part of its usual loudness a song that fades counts as over; below `BEGUN`, any, or as not begun.
 const OVER: f32 = 0.5;
 const BEGUN: f32 = 0.01;
@@ -302,8 +303,8 @@ pub struct Blend {
     pub speed: f64,
 }
 
-/// Songs shorter than this are left as they are, in seconds.
-const SHORT: u64 = 60;
+/// Songs shorter than this are left as they are, in seconds: a blend would be most of them.
+const SHORT: u64 = 20;
 
 /// How `a` goes over into `b`. It waits for both to be there, and reads a part of each.
 pub fn between(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) -> Result<Option<Blend>> {
@@ -340,7 +341,7 @@ fn blend(end: &Sketch, at: f64, start: &Sketch) -> Blend {
     let same = speeds.into_iter().find(|s| (s - 1.0).abs() <= STRETCH);
     let speed = same.unwrap_or(1.0);
     let turn = match same {
-        None => HAND_OVER,
+        None => (HAND_OVER / (a.period * 4.0)).ceil() * 4.0,
         Some(_) if a.period * BEATS > LONG => BEATS / 2.0,
         Some(_) => BEATS,
     } * a.period;
@@ -433,7 +434,8 @@ mod tests {
     fn with_another_tempo_the_first_beat_falls_on_a_beat() {
         let m = blend(&drums(0.5, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.62, 0.3, 0.0, 30.0, 30.0));
         assert_eq!(m.speed, 1.0);
-        assert!(m.long < 2.1, "{m:?}");
+        // Three bars: long enough to be heard as going over.
+        assert!((m.long - 6.0).abs() < 0.05, "{m:?}");
         assert!(off(m.out - 100.0 + 0.3 - m.into, 0.5, 0.1) < 0.012, "{m:?}");
         // Less than a bar may be left out.
         assert!(m.out + m.long > 127.4, "{m:?}");
