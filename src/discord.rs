@@ -98,6 +98,8 @@ impl Discord {
         self.told = Some((t.video_id.clone(), length, began));
         let mut a = json!({
             "type": 2,
+            // The short status under the name shows the details, not the app.
+            "status_display_type": 2,
             "details": text(&t.title),
             "details_url": format!("https://music.youtube.com/watch?v={}", t.video_id),
             "assets": { "small_image": LOGO, "small_text": "Nadavoria for Windows", "small_url": HOME },
@@ -384,6 +386,7 @@ mod tests {
         let told = d.news(&s, 1_000_000).unwrap().unwrap();
         let want = json!({
             "type": 2,
+            "status_display_type": 2,
             "details": "Diri",
             "details_url": "https://music.youtube.com/watch?v=id",
             "state": "Tulus",
