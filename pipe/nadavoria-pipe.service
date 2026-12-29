@@ -1,0 +1,29 @@
+[Unit]
+Description=Nadavoria: joins the apps of a Listen with friends room
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/nadavoria-pipe 127.0.0.1:8770
+Restart=on-failure
+RestartSec=2
+# One connection a person, 5000 at most. The other sites on the server come first.
+LimitNOFILE=6000
+MemoryMax=600M
+CPUWeight=50
+DynamicUser=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
