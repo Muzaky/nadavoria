@@ -19,7 +19,8 @@ use crate::{
     formats::Container,
     live::Live,
     log,
-    rate::{Ease, Rate},
+    rate::Rate,
+    stretch::{Ease, Stretch},
 };
 
 /// Sound held ready, in milliseconds.
@@ -593,6 +594,7 @@ const EASE: f64 = 8.0;
 struct Voice {
     decoder: Decoder,
     turn: Option<Rate>,
+    stretch: Option<Stretch>,
     raw: Vec<f32>,
     ready: Vec<f32>,
     /// So much of `ready` was taken.
@@ -602,7 +604,7 @@ struct Voice {
 
 impl Voice {
     fn new(decoder: Decoder, turn: Option<Rate>) -> Voice {
-        Voice { decoder, turn, raw: vec![], ready: vec![], used: 0, over: false }
+        Voice { decoder, turn, stretch: None, raw: vec![], ready: vec![], used: 0, over: false }
     }
 
     fn left(&self) -> &[f32] {
@@ -616,16 +618,22 @@ impl Voice {
                 return Ok(false);
             }
             self.used = 0;
-            match &mut self.turn {
-                None => self.over = !self.decoder.next(&mut self.ready)?,
-                Some(t) => {
-                    self.ready.clear();
-                    self.over = !self.decoder.next(&mut self.raw)?;
-                    if self.over { t.end(&mut self.ready) } else { t.turn(&self.raw, &mut self.ready) }
-                }
-            }
-            if self.over && self.turn.is_none() {
+            self.over = !self.decoder.next(&mut self.ready)?;
+            if self.over {
                 self.ready.clear();
+            }
+            if let Some(t) = &mut self.turn {
+                std::mem::swap(&mut self.raw, &mut self.ready);
+                self.ready.clear();
+                if self.over { t.end(&mut self.ready) } else { t.turn(&self.raw, &mut self.ready) }
+            }
+            if let Some(s) = &mut self.stretch {
+                std::mem::swap(&mut self.raw, &mut self.ready);
+                self.ready.clear();
+                s.turn(&self.raw, &mut self.ready);
+                if self.over {
+                    s.end(&mut self.ready);
+                }
             }
         }
         Ok(true)
@@ -646,6 +654,45 @@ impl Voice {
         }
         to.resize(frames * 2, 0.0);
         done.map(drop)
+    }
+}
+
+/// Takes one song out and the next in, as a disc jockey does: the bass, of which two at once are mud, changes hands
+/// in the middle of the first one's leaving, and all else little by little.
+struct Desk {
+    pole: f32,
+    /// The bass of each song and side, and that once more.
+    low: [[f32; 2]; 4],
+    done: f32,
+    frames: f32,
+    turn: f32,
+}
+
+impl Desk {
+    fn new(rate: u32, frames: usize, turn: usize) -> Desk {
+        let pole = 1.0 - (-std::f32::consts::TAU * 200.0 / rate as f32).exp();
+        Desk { pole, low: [[0.0; 2]; 4], done: 0.0, frames: frames as f32, turn: turn as f32 }
+    }
+
+    fn mix(&mut self, out: &mut [f32], into: &[f32]) {
+        use std::f32::consts::FRAC_PI_2;
+        for (a, b) in out.as_chunks_mut::<2>().0.iter_mut().zip(into.as_chunks::<2>().0) {
+            let come = (self.done / self.turn).min(1.0);
+            let part = ((self.done - self.frames) / self.turn + 1.0).max(0.0);
+            self.done += 1.0;
+            let (into, away) = ((come * FRAC_PI_2).sin(), (part * FRAC_PI_2).cos());
+            let (low_into, low_away) = (((part - 0.5) * 8.0 + 0.5).clamp(0.0, 1.0) * FRAC_PI_2).sin_cos();
+            for side in 0..2 {
+                let mut low = [a[side], b[side]];
+                for (song, x) in low.iter_mut().enumerate() {
+                    for l in &mut self.low[song * 2 + side] {
+                        *l += (*x - *l) * self.pole;
+                        *x = *l;
+                    }
+                }
+                a[side] = low[0] * low_away + low[1] * low_into + (a[side] - low[0]) * away + (b[side] - low[1]) * into;
+            }
+        }
     }
 }
 
@@ -742,6 +789,7 @@ impl Work {
             let Ok((_, at)) = &opened else { return Ok((how.out, l.written)) };
             l.next = None;
             // As if it had always been at its own speed: that is where it is once it has come back to it.
+            // shortcut: until then the place shown is wrong by up to a second, matters when lyrics begin at once
             let base = at + (how.speed - 1.0) * (how.long + EASE / 2.0);
             let frame = l.written;
             l.follows.push_back((frame, base, generation, file));
@@ -750,19 +798,17 @@ impl Work {
         let (d, _) = opened?;
         (self.generation, self.track) = (generation, track);
         let ease = Ease { speed: how.speed, hold: how.long * rate as f64, over: EASE * rate as f64 };
-        let turn = (d.rate() != rate || how.speed != 1.0).then(|| Rate::easing(d.rate(), rate, ease));
-        let mut new = Voice::new(d, turn);
+        let turn = (d.rate() != rate).then(|| Rate::new(d.rate(), rate));
+        let mut new = Voice { stretch: (how.speed != 1.0).then(|| Stretch::new(rate, ease)), ..Voice::new(d, turn) };
         let (mut out, mut into) = (vec![], vec![]);
+        let mut desk = Desk::new(rate, frames, (how.turn * rate as f64) as usize);
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(1024);
             // One that is over, or breaks off, is silent for the rest.
             let _ = voice.take(n, &mut out);
             new.take(n, &mut into)?;
-            for (i, (a, b)) in out.iter_mut().zip(&into).enumerate() {
-                let turn = (done + i / 2) as f32 / frames as f32 * std::f32::consts::FRAC_PI_2;
-                *a = *a * turn.cos() + b * turn.sin();
-            }
+            desk.mix(&mut out, &into);
             self.put(ring, &out)?;
             done += n;
         }
@@ -1180,9 +1226,9 @@ mod tests {
         let t = tone("webm");
         r.load(1, &t, 0.0, true);
         r.e.send(Cmd::Next(Some((2, t.clone()))));
-        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, speed: 1.02 }));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.02 }));
         // Not about the next one.
-        r.e.send(Cmd::Blend(3, Blend { out: 3.0, into: 0.0, long: 2.0, speed: 1.0 }));
+        r.e.send(Cmd::Blend(3, Blend { out: 3.0, into: 0.0, long: 2.0, turn: 2.0, speed: 1.0 }));
         wait_for("the second", || r.started(2));
         let heard = r.heard() / 48000.0;
         assert!((7.9..9.5).contains(&heard), "it came in at {heard}");
@@ -1206,12 +1252,33 @@ mod tests {
     }
 
     #[test]
+    fn the_bass_changes_hands_in_the_middle() {
+        let tone = |hz: f64| -> Vec<f32> {
+            (0..48000 * 8).flat_map(|i| [(i as f64 / 48000.0 * hz * std::f64::consts::TAU).sin() as f32; 2]).collect()
+        };
+        let loud = |s: &[f32], t: f64| s[(t * 96000.0) as usize..][..9600].iter().fold(0f32, |m, s| m.max(s.abs()));
+        let (none, bass, high) = (vec![0.0; 96000 * 8], tone(50.0), tone(2000.0));
+        let mixed = |out: &[f32], into: &[f32]| {
+            let (mut desk, mut out) = (Desk::new(48000, 48000 * 8, 48000 * 8), out.to_vec());
+            out.chunks_mut(2048).zip(into.chunks(2048)).for_each(|(a, b)| desk.mix(a, b));
+            out
+        };
+        let (away, into) = (mixed(&bass, &none), mixed(&none, &bass));
+        assert!(loud(&away, 3.0) > 0.85 && loud(&away, 5.0) < 0.3, "{} {}", loud(&away, 3.0), loud(&away, 5.0));
+        assert!(loud(&into, 3.0) < 0.3 && loud(&into, 5.0) > 0.85, "{} {}", loud(&into, 3.0), loud(&into, 5.0));
+        // All else is half way there in the middle.
+        for (out, into) in [(&high, &none), (&none, &high)] {
+            assert!((loud(&mixed(out, into), 3.95) - 0.71).abs() < 0.03);
+        }
+    }
+
+    #[test]
     fn a_blend_that_comes_too_late_is_left_out() {
         let r = rig();
         let t = tone("webm");
         r.load(1, &t, 9.0, true);
         r.e.send(Cmd::Next(Some((2, t.clone()))));
-        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, speed: 1.0 }));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0 }));
         wait_for("the end", || r.ended() == 1);
         near(r.heard() / 48000.0, 15.0, 0.1);
     }

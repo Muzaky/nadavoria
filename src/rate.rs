@@ -16,31 +16,16 @@ pub struct Rate {
     /// For each place, the weight of every frame around it.
     weights: Vec<f32>,
     taps: usize,
-    /// How far on each frame out is, at the song's own speed.
+    /// How far on each frame out is.
     step: u64,
-    ease: Ease,
-    /// Frames that came out while it was not yet at its own speed.
-    eased: f64,
     /// Input that is still needed, and the place in it.
     kept: Vec<f32>,
     at: u64,
 }
 
-/// A song that begins at another speed: how fast, for how many frames, and how many it takes to its own.
-#[derive(Clone, Copy)]
-pub struct Ease {
-    pub speed: f64,
-    pub hold: f64,
-    pub over: f64,
-}
-
 impl Rate {
     pub fn new(from: u32, to: u32) -> Rate {
-        Rate::easing(from, to, Ease { speed: 1.0, hold: 0.0, over: 0.0 })
-    }
-
-    pub fn easing(from: u32, to: u32, ease: Ease) -> Rate {
-        let cut = (to as f64 / from as f64 / ease.speed.max(1.0)).min(1.0) * OPEN;
+        let cut = (to as f64 / from as f64).min(1.0) * OPEN;
         let half = (REACH / cut).ceil();
         let taps = 2 * half as usize;
         let mut weights = Vec::with_capacity((PLACES + 1) * taps);
@@ -60,17 +45,7 @@ impl Rate {
         }
         // Silence before the first frame, so that it comes out first.
         let kept = vec![0.0; (taps / 2 - 1) * 2];
-        Rate { weights, taps, step: (from as u64 * FRAME).div_ceil(to as u64), ease, eased: 0.0, kept, at: 0 }
-    }
-
-    fn step(&mut self) -> u64 {
-        let Ease { speed, hold, over } = self.ease;
-        if self.eased >= hold + over {
-            return self.step;
-        }
-        let back = ((self.eased - hold) / over).max(0.0);
-        self.eased += 1.0;
-        (self.step as f64 * (speed + (1.0 - speed) * back)) as u64
+        Rate { weights, taps, step: (from as u64 * FRAME).div_ceil(to as u64), kept, at: 0 }
     }
 
     /// Adds to `to` what `more` makes possible.
@@ -89,7 +64,7 @@ impl Rate {
                 r += w * f[1];
             }
             to.extend([l, r]);
-            self.at += self.step();
+            self.at += self.step;
         }
         let used = ((self.at / FRAME) as usize).min(frames);
         self.kept.drain(..used * 2);
@@ -141,20 +116,5 @@ mod tests {
         let whole = turned(44100, 48000, 440.0, 44100);
         assert_eq!(whole.len(), 48000 * 2);
         assert_eq!(whole, turned(44100, 48000, 440.0, 7));
-    }
-
-    #[test]
-    fn a_song_eases_into_its_own_speed() {
-        // 2 % faster for a second, then a second of coming back.
-        let ease = Ease { speed: 1.02, hold: 48000.0, over: 48000.0 };
-        let (mut r, mut out) = (Rate::easing(48000, 48000, ease), vec![]);
-        r.turn(&tone(440.0, 48000, 48000 * 4), &mut out);
-        r.end(&mut out);
-        // It is 1.5 times 2 % of a second ahead, and stays so.
-        assert_eq!(out.len() / 2, 48000 * 4 - 1440);
-        let own = tone(440.0, 48000, 48000 * 4);
-        for i in [100_000, 150_001] {
-            assert!((out[i * 2] - own[(i + 1440) * 2]).abs() < 0.002, "at {i}");
-        }
     }
 }

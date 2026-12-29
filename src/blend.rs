@@ -14,8 +14,9 @@ use crate::{
     error::{Error, Result},
 };
 
-/// How much of each song is looked at, in seconds.
-const LOOK: f64 = 30.0;
+/// How much of the end and of the start is looked at, in seconds: a fade may take half of the first.
+const END: f64 = 45.0;
+const START: f64 = 24.0;
 /// How long one step of a sketch is, in seconds.
 const STEP: f64 = 0.01;
 /// The beat is looked for in this much, next to where the songs meet: people do not play like clocks.
@@ -23,21 +24,31 @@ const NEAR: f64 = 16.0;
 /// Periods a beat may have: 200 to 60 a minute.
 const PERIODS: (f64, f64) = (0.3, 1.0);
 /// A song may be played this much faster or slower for its beat to meet the other's.
-const STRETCH: f64 = 0.03;
+const STRETCH: f64 = 0.08;
 /// How far the beat must stand out from all other sound.
 const SURE: f64 = 2.6;
-/// The beats that both are heard for, and how long that may be at the least.
-const BEATS: f64 = 8.0;
-const LEAST: f64 = 3.0;
-/// The beats that the first one leaves in when the next has another tempo and only its first beat can meet.
-const HAND_OVER: f64 = 2.0;
+/// The beats that both are heard for: four bars, or two of a slow song, for which four last longer than `LONG`.
+const BEATS: f64 = 16.0;
+const LONG: f64 = 10.0;
+/// The beats that the first one leaves in when the next has another tempo and only its first bar can meet.
+const HAND_OVER: f64 = 4.0;
 /// How long both are heard when there is no beat to go by.
-const PLAIN: f64 = 3.0;
-/// Below this part of its usual loudness a song counts as over, or as not begun.
-const OVER: f32 = 0.2;
+const PLAIN: f64 = 5.0;
+/// Below this part of its usual loudness a song that fades counts as over; below `BEGUN`, any, or as not begun.
+const OVER: f32 = 0.5;
 const BEGUN: f32 = 0.01;
-/// No more than this is left out of an end that fades.
-const FADES: f64 = 8.0;
+/// So much is left out of an end that fades, and of one that is only quieter.
+const FADES: f64 = 30.0;
+const QUIET: f64 = 6.0;
+/// The notes that chords are told by: three octaves from A2 on, listened to at about this rate.
+const NOTES: usize = 36;
+const NOTES_RATE: f64 = 12000.0;
+
+/// One note: how it turns with each sample, and how much of it was heard.
+struct Note {
+    turn: (f32, f32),
+    heard: (f32, f32),
+}
 
 /// How a piece of a song sounds, step by step.
 struct Sketch {
@@ -51,14 +62,28 @@ struct Sketch {
     sums: [f32; 3],
     last: [f32; 3],
     level: Vec<f32>,
-    /// How suddenly it becomes louder.
+    /// How suddenly it becomes louder, and its bass alone.
     hits: Vec<f32>,
+    bass: Vec<f32>,
+    /// How much of the twelve tones there is.
+    tones: Vec<[f32; 12]>,
+    notes: Vec<Note>,
+    /// Samples that are taken together for the notes, and what came of the next ones.
+    together: usize,
+    sum: (f32, usize),
 }
 
 impl Sketch {
     fn new(rate: u32) -> Sketch {
         let pole = |hz: f64| (1.0 - (-std::f64::consts::TAU * hz / rate as f64).exp()) as f32;
         let size = rate as f64 * STEP;
+        let together = (rate as f64 / NOTES_RATE).round().max(1.0) as usize;
+        let note = |n: usize| {
+            let turn = std::f64::consts::TAU * 110.0 * 2f64.powf(n as f64 / 12.0) * together as f64 / rate as f64;
+            // Each is forgotten within a twentieth of a second.
+            let less = (-20.0 * together as f64 / rate as f64).exp();
+            Note { turn: ((turn.cos() * less) as f32, (turn.sin() * less) as f32), heard: (0.0, 0.0) }
+        };
         Sketch {
             size,
             due: size,
@@ -70,6 +95,11 @@ impl Sketch {
             last: [f32::MAX; 3],
             level: vec![],
             hits: vec![],
+            bass: vec![],
+            tones: vec![],
+            notes: (0..NOTES).map(note).collect(),
+            together,
+            sum: (0.0, 0),
         }
     }
 
@@ -82,38 +112,111 @@ impl Sketch {
             for (sum, part) in self.sums.iter_mut().zip([self.low, self.mid - self.low, x - self.mid]) {
                 *sum += part * part;
             }
+            self.sum = (self.sum.0 + self.mid, self.sum.1 + 1);
+            if self.sum.1 == self.together {
+                for n in &mut self.notes {
+                    let ((c, s), (re, im)) = (n.turn, n.heard);
+                    n.heard = (re * c - im * s + self.sum.0, re * s + im * c);
+                }
+                self.sum = (0.0, 0);
+            }
             self.count += 1.0;
             if self.count >= self.due {
                 self.due += self.size;
                 let n = self.size as f32;
                 self.level.push((self.sums.iter().sum::<f32>() / n).sqrt());
-                let mut hit = 0.0;
+                let (mut hit, mut hits) = (0.0, 0);
                 for (sum, last) in self.sums.iter_mut().zip(&mut self.last) {
                     let now = (*sum / n + 1e-7).ln();
-                    hit += (now - *last).max(0.0);
+                    let more = (now - *last).max(0.0);
+                    if hits == 0 {
+                        self.bass.push(more);
+                    }
+                    hits += 1;
+                    hit += more;
                     (*sum, *last) = (0.0, now);
                 }
                 self.hits.push(hit);
+                let mut tones = [0.0; 12];
+                for (k, n) in self.notes.iter().enumerate() {
+                    tones[k % 12] += n.heard.0.hypot(n.heard.1);
+                }
+                self.tones.push(tones);
             }
         }
     }
 
     /// The loudness that a tenth of it is above.
-    fn usual(&self) -> f32 {
-        let mut l = self.level.clone();
+    fn usual(level: &[f32]) -> f32 {
+        let mut l = level.to_vec();
         l.sort_by(f32::total_cmp);
         l.get(l.len() * 9 / 10).copied().unwrap_or(0.0)
     }
 
-    /// When it is last louder than so much of the usual, in seconds from its start.
-    fn last_above(&self, part: f32) -> f64 {
-        let least = self.usual() * part;
-        self.level.iter().rposition(|l| *l > least).map_or(0.0, |i| (i + 1) as f64 * STEP)
+    /// How loud it is by the second, ten times a second, so that no single hit counts.
+    fn calm(level: &[f32]) -> Vec<f32> {
+        let second = (1.0 / STEP) as usize;
+        let power = |c: &[f32]| (c.iter().map(|l| l * l).sum::<f32>() / c.len() as f32).sqrt();
+        level.windows(second).step_by(second / 10).map(power).collect()
     }
 
-    fn first_above(&self, part: f32) -> f64 {
-        let least = self.usual() * part;
+    /// When it has become about as loud as `other`, if it does.
+    fn as_loud_as(&self, other: &Sketch) -> Option<f64> {
+        let least = Self::usual(&Self::calm(&other.level)) * OVER;
+        Self::calm(&self.level).iter().position(|l| *l > least).map(|i| i as f64 * 0.1)
+    }
+
+    /// When the sound is over, in seconds from its start: with a song that fades, soon after that begins.
+    fn over(&self) -> f64 {
+        let last = |l: &[f32], least: f32| l.iter().rposition(|l| *l > least).map_or(0, |i| i + 1);
+        let end = last(&self.level, Self::usual(&self.level) * BEGUN);
+        let calm = Self::calm(&self.level[..end]);
+        let loud = last(&calm, Self::usual(&calm) * OVER);
+        // A fade only ever becomes quieter.
+        let fades = calm[loud..].iter().step_by(10).is_sorted_by(|a, b| **b < **a * 1.2);
+        let end = end as f64 * STEP;
+        (loud as f64 * 0.1 + 0.9).max(end - if fades { FADES } else { QUIET }).min(end)
+    }
+
+    fn begun(&self) -> f64 {
+        let least = Self::usual(&self.level) * BEGUN;
         self.level.iter().position(|l| *l > least).map_or(0.0, |i| i as f64 * STEP)
+    }
+
+    /// The bars between two times: each begins on the beat that most often brings another chord and a bass.
+    fn bar(&self, beat: Beat, from: f64, to: f64) -> Beat {
+        let at = |s: f64| ((s.max(0.0) / STEP) as usize).min(self.hits.len());
+        let first = beat.after(from);
+        let beats: Vec<f64> =
+            (0..).map(|n| first + n as f64 * beat.period).take_while(|b| b + beat.period <= to).collect();
+        let chord = |b: f64| {
+            let mut sum = [0.0; 12];
+            self.tones[at(b)..at(b + beat.period)]
+                .iter()
+                .for_each(|t| sum.iter_mut().zip(t).for_each(|(s, t)| *s += t));
+            let long = sum.iter().map(|s| s * s).sum::<f32>().sqrt().max(1e-9);
+            sum.map(|s| s / long)
+        };
+        let chords: Vec<[f32; 12]> = beats.iter().map(|b| chord(*b)).collect();
+        let alike = |a: &[f32; 12], b: &[f32; 12]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+        let new =
+            (0..beats.len()).map(|k| if k == 0 { 0.0 } else { 1.0 - alike(&chords[k - 1], &chords[k]) }).collect();
+        let hit = |b: &f64| self.bass[at(b - 0.03)..at(b + 0.05)].iter().fold(0f32, |m, h| m.max(*h));
+        // Each counts by how far it stands out.
+        let clear = |v: Vec<f32>| -> Vec<f32> {
+            let mean = v.iter().sum::<f32>() / v.len().max(1) as f32;
+            let wide = (v.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / v.len().max(1) as f32).sqrt().max(1e-6);
+            v.iter().map(|x| (x - mean) / wide).collect()
+        };
+        let (new, bass) = (clear(new), clear(beats.iter().map(hit).collect()));
+        let ones = |k: usize| {
+            let on = new.iter().zip(&bass).skip(k).step_by(4);
+            let n = on.len().max(1) as f32;
+            on.map(|(n, b)| n + 0.5 * b).sum::<f32>() / n
+        };
+        // Of equals the first.
+        let one = (0..4).rev().max_by(|a, b| ones(*a).total_cmp(&ones(*b))).unwrap_or(0);
+        Beat { period: beat.period * 4.0, first: first + one as f64 * beat.period, ..beat }
     }
 
     /// The beat between two times.
@@ -193,6 +296,8 @@ pub struct Blend {
     pub into: f64,
     /// For how long both are heard.
     pub long: f64,
+    /// How long the next one takes to come in, and at the end of that time the first one to leave.
+    pub turn: f64,
     /// How fast the next one goes until then; 1 is its own speed.
     pub speed: f64,
 }
@@ -200,53 +305,57 @@ pub struct Blend {
 /// Songs shorter than this are left as they are, in seconds.
 const SHORT: u64 = 60;
 
-/// How `a` goes over into `b`. It waits for both to be there, and reads half a minute of each.
+/// How `a` goes over into `b`. It waits for both to be there, and reads a part of each.
 pub fn between(a: &Arc<TrackFile>, b: &Arc<TrackFile>, cancel: &Arc<AtomicBool>) -> Result<Option<Blend>> {
     if a.duration_ms().min(b.duration_ms()) < SHORT * 1000 {
         return Ok(None);
     }
-    let look = |f: &Arc<TrackFile>, from: f64| -> Result<(Sketch, f64)> {
+    let look = |f: &Arc<TrackFile>, from: f64, most: f64| -> Result<(Sketch, f64)> {
         let mut d = Sound::File(f.clone()).open(cancel)?;
         let at = if from > 0.0 { d.seek(Duration::from_secs_f64(from))?.as_secs_f64() } else { 0.0 };
         let (mut s, mut buf) = (Sketch::new(d.rate()), vec![]);
-        while (s.level.len() as f64) < LOOK * 1.2 / STEP && d.next(&mut buf)? {
+        while (s.level.len() as f64) < most / STEP && d.next(&mut buf)? {
             s.add(&buf);
         }
         f.failure().map_or(Ok((s, at)), |why| Err(Error::Refused(why)))
     };
     // The next song's start is there first, and tells soonest that it cannot be had.
-    let (start, _) = look(b, 0.0)?;
-    let (end, at) = look(a, a.duration_ms() as f64 / 1e3 - LOOK)?;
+    let (start, _) = look(b, 0.0, START)?;
+    let (end, at) = look(a, a.duration_ms() as f64 / 1e3 - END, END * 1.2)?;
     Ok(Some(blend(&end, at, &start)).filter(|b| b.long > 0.0))
 }
 
 /// `end` begins `at` seconds into the first song and goes to its end; `start` is the beginning of the next.
 fn blend(end: &Sketch, at: f64, start: &Sketch) -> Blend {
-    let over = end.last_above(OVER).max(end.last_above(BEGUN) - FADES);
-    let into = start.first_above(BEGUN);
-    let plain = Blend { out: (at + over - PLAIN).max(at), into, long: PLAIN.min(over), speed: 1.0 };
+    let (over, into) = (end.over(), start.begun());
+    let long = PLAIN.min(over);
+    let plain = Blend { out: at + over - long, into, long, turn: long, speed: 1.0 };
     let sure = |b: &Beat| b.sure >= SURE;
-    let (Some(a), Some(b)) =
-        (end.beat((over - NEAR).max(0.0), over).filter(sure), start.beat(into, into + NEAR).filter(sure))
-    else {
+    let ((a0, a1), (b0, b1)) = (((over - NEAR).max(0.0), over), (into, into + NEAR));
+    let (Some(a), Some(b)) = (end.beat(a0, a1).filter(sure), start.beat(b0, b1).filter(sure)) else {
         return plain;
     };
     // Every second beat of a fast song meets every beat of a slow one.
     let speeds = [1.0, 2.0, 0.5].map(|n| b.period * n / a.period);
     let same = speeds.into_iter().find(|s| (s - 1.0).abs() <= STRETCH);
     let speed = same.unwrap_or(1.0);
-    let beats = match same {
+    let turn = match same {
         None => HAND_OVER,
-        Some(_) if a.period * BEATS >= LEAST => BEATS,
-        Some(_) => BEATS * 2.0,
-    };
-    let long = beats * a.period;
-    // What the next one has before its first beat comes before the beat of the first.
-    let out = a.before(over - long) - (b.after(into) - into) / speed;
+        Some(_) if a.period * BEATS > LONG => BEATS / 2.0,
+        Some(_) => BEATS,
+    } * a.period;
+    // A quiet beginning is heard under the first song, which leaves when the next has become loud.
+    let quiet = same.is_some() && start.as_loud_as(end).is_none_or(|t| t - into > turn * 0.75);
+    let long = if quiet { turn * 2.0 } else { turn };
+    // What the next one has before its first bar comes before the bar of the first.
+    // With another tempo that is its first beat: the others would not meet any.
+    let next = if same.is_some() { start.bar(b, b0, b1) } else { b };
+    let bars = end.bar(a, a0, a1);
+    let out = bars.before(over - long) - (next.after(into - b.period / 4.0) - into).max(0.0) / speed;
     if out < 0.0 {
         return plain;
     }
-    Blend { out: at + out, into, long, speed }
+    Blend { out: at + out, into, long, turn, speed }
 }
 
 #[cfg(test)]
@@ -257,6 +366,18 @@ mod tests {
 
     /// A drum every `period` seconds from `first` on, over a quiet chord, with silence around it.
     fn drums(period: f64, first: f64, from: f64, to: f64, long: f64) -> Sketch {
+        song(period, first, from, to, long, |_| 1.0, |_| 220.0)
+    }
+
+    fn song(
+        period: f64,
+        first: f64,
+        from: f64,
+        to: f64,
+        long: f64,
+        loud: fn(f64) -> f64,
+        note: fn(f64) -> f64,
+    ) -> Sketch {
         let mut s = Sketch::new(RATE);
         let mut noise = 1u32;
         let sound: Vec<f32> = (0..(long * RATE as f64) as usize)
@@ -265,12 +386,12 @@ mod tests {
                 noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
                 let x = if (from..to).contains(&t) {
                     let since = (t - first).rem_euclid(period);
-                    let chord = (t * 220.0 * std::f64::consts::TAU).sin() * 0.05;
+                    let chord = (t * note(t) * std::f64::consts::TAU).sin() * 0.05;
                     chord + (-since * 30.0).exp() * 0.5 * (noise as f64 / u32::MAX as f64 - 0.5)
                 } else {
                     0.0
                 };
-                [x as f32; 2]
+                [(x * loud(t)) as f32; 2]
             })
             .collect();
         s.add(&sound);
@@ -291,11 +412,11 @@ mod tests {
         let start = drums(b, 1.5, 1.2, 30.0, 30.0);
         let m = blend(&end, 170.0, &start);
         assert!((m.into - 1.2).abs() < 0.02, "{m:?}");
-        assert!((m.long - 8.0 * a).abs() < 0.01, "{m:?}");
+        assert!((m.long - 16.0 * a).abs() < 0.01, "{m:?}");
         assert!((m.speed - b / a).abs() < 0.002, "{m:?}");
-        assert!(m.out + m.long <= 197.05 && m.out + m.long > 196.0, "{m:?}");
+        assert!(m.out + m.long <= 197.05 && m.out + m.long > 194.4, "{m:?}");
         // The next one's beats, as they come out, on those of the first: at the start and at the end.
-        for n in [0.0, 8.0] {
+        for n in [0.0, 8.0, 15.0] {
             let heard = m.out - 170.0 + (1.5 + n * b - m.into) / m.speed;
             assert!(off(heard, a, 0.13) < 0.012, "beat {n} is off by {} s: {m:?}", off(heard, a, 0.13));
         }
@@ -305,16 +426,52 @@ mod tests {
     fn half_as_many_beats_meet_too() {
         let m = blend(&drums(0.35, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.70, 0.3, 0.0, 30.0, 30.0));
         assert!((m.speed - 1.0).abs() < 0.003, "{m:?}");
-        assert!(m.long >= LEAST, "{m:?}");
+        assert!((m.long - 16.0 * 0.35).abs() < 0.02, "{m:?}");
     }
 
     #[test]
     fn with_another_tempo_the_first_beat_falls_on_a_beat() {
         let m = blend(&drums(0.5, 0.1, 0.0, 30.0, 30.0), 100.0, &drums(0.62, 0.3, 0.0, 30.0, 30.0));
         assert_eq!(m.speed, 1.0);
-        assert!(m.long < 1.5, "{m:?}");
+        assert!(m.long < 2.1, "{m:?}");
         assert!(off(m.out - 100.0 + 0.3 - m.into, 0.5, 0.1) < 0.012, "{m:?}");
-        assert!(m.out + m.long > 129.0, "{m:?}");
+        // Less than a bar may be left out.
+        assert!(m.out + m.long > 127.4, "{m:?}");
+    }
+
+    #[test]
+    fn a_bar_meets_a_bar() {
+        // Another chord every 2 s, from 1.1 s on in the first and from 0.8 s on in the next.
+        let chord = |t: f64| if (t - 1.1).rem_euclid(4.0) < 2.0 { 220.0 } else { 293.66 };
+        let next = |t: f64| if (t - 0.8).rem_euclid(4.0) < 2.0 { 220.0 } else { 293.66 };
+        let end = song(0.5, 0.1, 0.0, 30.0, 30.0, |_| 1.0, chord);
+        let start = song(0.5, 0.3, 0.0, 30.0, 30.0, |_| 1.0, next);
+        let m = blend(&end, 100.0, &start);
+        assert!(off(m.out - 100.0 + 0.8 - m.into, 2.0, 1.1) < 0.02, "{m:?}");
+    }
+
+    #[test]
+    fn a_song_that_fades_is_left_as_the_fade_begins() {
+        // From 25 s to 40 s of the 45, and one that only ends quietly.
+        let fading = song(0.5, 0.1, 0.0, 40.0, 45.0, |t| ((40.0 - t) / 15.0).clamp(0.0, 1.0), |_| 220.0);
+        let over = fading.over();
+        assert!((31.0..34.0).contains(&over), "{over}");
+        let m = blend(&fading, 100.0, &drums(0.5, 0.3, 0.0, 30.0, 30.0));
+        assert!((121.0..126.0).contains(&m.out), "{m:?}");
+        let quiet =
+            song(0.5, 0.1, 0.0, 40.0, 45.0, |t| if t < 20.0 { 1.0 } else { 0.3 + 0.1 * (t * 1.5).sin() }, |_| 220.0);
+        assert!((quiet.over() - 34.0).abs() < 0.3, "{}", quiet.over());
+    }
+
+    #[test]
+    fn a_quiet_beginning_is_heard_under_the_first() {
+        let start = song(0.5, 0.1, 0.0, 30.0, 30.0, |t| if t < 12.0 { 0.2 } else { 1.0 }, |_| 220.0);
+        let end = drums(0.5, 0.1, 0.0, 45.0, 45.0);
+        let loud = start.as_loud_as(&end).unwrap();
+        assert!((loud - 11.5).abs() < 0.6, "{loud}");
+        let m = blend(&end, 100.0, &start);
+        assert!((m.turn - 8.0).abs() < 0.02 && (m.long - 16.0).abs() < 0.04, "{m:?}");
+        assert!(m.out + m.long > 141.0 && m.out + m.long <= 145.05, "{m:?}");
     }
 
     #[test]

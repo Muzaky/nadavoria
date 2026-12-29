@@ -26,7 +26,7 @@ src/ui/mine.rs            likes and playlist changes as the window shows them; s
 src/romaji.rs             Japanese lyrics in Latin letters; its dictionary is fetched at the first use
 src/blend.rs              where one song goes over into the next, on the beat where both have a clear one; the player
                           asks for it, the engine does it
-src/rate.rs               a song at another sample rate or speed, so that the sound output stays open
+src/rate.rs, stretch.rs   a song at another sample rate, so that the sound output stays open; at another speed with its own pitch
 src/discord.rs            what plays, on the user's Discord profile, through Discord's named pipe; off by default
 src/browser.rs            the WebView2 window that the sign-ins share
 src/spotify.rs            Spotify: signing in keeps the sp_dc cookie sealed (DPAPI) in spotify/session.dpapi;

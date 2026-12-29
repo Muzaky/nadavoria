@@ -34,6 +34,7 @@ pub mod shop;
 pub mod signin;
 pub mod spotify;
 pub mod store;
+pub mod stretch;
 #[cfg(test)]
 #[allow(dead_code)]
 mod testserver;
