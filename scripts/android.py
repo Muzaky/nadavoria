@@ -46,7 +46,7 @@ def jdk():
                 return Path(p)
     sys.exit('No JDK 17 or later: set JAVA_HOME')
 
-def library(home, abi, release):
+def library(home, abi, release, features=()):
     """Builds libnadavoria.so and returns it without its debug symbols."""
     ndk = Path(os.environ.get('ANDROID_NDK_ROOT') or newest(home / 'ndk', '27.*', 'NDK 27'))
     tools = newest(ndk / 'toolchains/llvm/prebuilt', '*', 'NDK toolchain') / 'bin'
@@ -66,7 +66,7 @@ def library(home, abi, release):
         env[f'CARGO_TARGET_{key.upper()}_RUSTFLAGS'] = (
             f'--remap-path-prefix={Path.home()}=~ --remap-path-prefix={ROOT}=nadavoria')
     run('cargo', 'build', '-p', 'nadavoria-android', '--target', target,
-        *(['--release', '--locked'] if release else []), cwd=ROOT, env=env)
+        *(['--release', '--locked'] if release else []), *features, cwd=ROOT, env=env)
     built = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'target') / target
     stripped = OUT / 'libnadavoria.so'
     run(tools / f'llvm-strip{EXE}', '--strip-unneeded' if release else '--strip-debug', '-o', stripped,
@@ -78,9 +78,10 @@ def main():
     ap.add_argument('--abi', choices=ABIS, help='default: arm64-v8a for a release, else x86_64 (the emulator)')
     ap.add_argument('--release', action='store_true')
     ap.add_argument('--install', action='store_true', help='onto the device that adb sees')
+    ap.add_argument('--room', action='store_true', help='as fast as a release, a second app that measures rooms')
     ap.add_argument('--java-only', action='store_true', help='Java and resources alone; the APK will not start')
     a = ap.parse_args()
-    abi = a.abi or ('arm64-v8a' if a.release else 'x86_64')
+    abi = a.abi or ('arm64-v8a' if a.release or a.room else 'x86_64')
     keystore = os.environ.get('NADAVORIA_KEYSTORE')
     if a.release and not (keystore and os.environ.get('NADAVORIA_KEYSTORE_PASS')):
         sys.exit('A release needs NADAVORIA_KEYSTORE and NADAVORIA_KEYSTORE_PASS')
@@ -97,11 +98,19 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     for part in ('gen', 'classes', 'dex'):
         (work / part).mkdir(parents=True)
-    so = None if a.java_only else library(home, abi, a.release)
+    so = None if a.java_only else library(home, abi, a.release or a.room, ['--features', 'room-test'] if a.room else [])
 
     aapt2 = build_tools / f'aapt2{EXE}'
     run(aapt2, 'compile', '--dir', ROOT / 'android/res', '-o', work / 'res.zip')
-    run(aapt2, 'link', '-o', work / 'base.apk', '-I', android_jar, '--manifest', ROOT / 'android/AndroidManifest.xml',
+    manifest = ROOT / 'android/AndroidManifest.xml'
+    rename = []
+    if a.room:
+        # Beside the real app, whose songs and account it cannot touch.
+        text = manifest.read_text('utf-8').replace('android:label="Nadavoria"', 'android:label="Nadavoria Room"')
+        manifest = work / 'AndroidManifest.xml'
+        manifest.write_text(text, 'utf-8')
+        rename = ['--rename-manifest-package', 'io.github.stakova.nadavoria.room']
+    run(aapt2, 'link', '-o', work / 'base.apk', '-I', android_jar, '--manifest', manifest, *rename,
         '--min-sdk-version', MIN_SDK, '--target-sdk-version', TARGET_SDK, '--version-name', name,
         '--version-code', code, '--java', work / 'gen', *([] if a.release else ['--debug-mode']), work / 'res.zip')
     sources = [*(ROOT / 'android/java').rglob('*.java'), *(work / 'gen').rglob('*.java')]
@@ -119,7 +128,7 @@ def main():
         if so:
             # Stored, and aligned below, so that Android maps it straight out of the APK.
             apk.write(so, f'lib/{abi}/libnadavoria.so', zipfile.ZIP_STORED)
-    out = OUT / ('nadavoria-java-only.apk' if a.java_only else 'nadavoria.apk')
+    out = OUT / ('nadavoria-java-only.apk' if a.java_only else 'nadavoria-room.apk' if a.room else 'nadavoria.apk')
     run(build_tools / f'zipalign{EXE}', '-f', '-P', '16', '4', work / 'base.apk', out)
 
     env = dict(os.environ)

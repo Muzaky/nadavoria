@@ -30,6 +30,8 @@ unicode-normalization = "0.1"
 [features]
 # The phone's interface in a window of the desktop, to look at it.
 phone = []
+# `room <code>` and `room open` in the search box, to measure a room on a phone (scripts/android.py --room).
+room-test = []
 
 [target.'cfg(windows)'.dependencies]
 slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "accessibility", "system-tray", "raw-window-handle-06"] }

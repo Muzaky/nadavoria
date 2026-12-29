@@ -28,6 +28,8 @@ pub enum Say {
         sent: Micros,
     },
     Songs(Vec<String>),
+    /// How far off a friend hears itself, in milliseconds; only `probe` says it.
+    Off(f64),
     Now {
         song: usize,
         place: Place,

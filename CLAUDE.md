@@ -85,6 +85,7 @@ cargo clippy --all-targets --features phone -- -D warnings   # and `cargo test -
 cargo run --release --features phone            # the phone's interface in a window
 python scripts/android.py                       # debug APK for the emulator (x86_64): target/android/nadavoria.apk
 python scripts/android.py --install             # the same, onto the device that adb sees
+python scripts/android.py --room                # a second app for a phone, to measure rooms: search for `room open`, `room <code>`
 python scripts/android.py --release             # arm64-v8a, signed with NADAVORIA_KEYSTORE and NADAVORIA_KEYSTORE_PASS
 ```
 

@@ -1245,6 +1245,10 @@ impl Ui {
     }
 
     fn search(self: &Rc<Self>, query: &str) {
+        #[cfg(feature = "room-test")]
+        if crate::room::probe::typed(query, &self.app.player, &self.app.paths.cache) {
+            return;
+        }
         let asks = self.views.borrow_mut().asks(query);
         if asks {
             self.load();

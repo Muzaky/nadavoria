@@ -4,8 +4,9 @@
 //! `--room join <pipe> <code> [volume] [left|right] [seconds]`
 
 use std::{
+    path::PathBuf,
     sync::{
-        Arc,
+        Arc, OnceLock,
         mpsc::{Receiver, channel},
     },
     time::Duration,
@@ -33,6 +34,54 @@ const WRONG: f64 = 0.010;
 /// Answers to wait for before the first song.
 const ENOUGH: u32 = 3;
 
+/// How often a friend tells the host how far off it is.
+const TELL: Micros = 5_000_000;
+/// Where songs are kept, if not where the environment says.
+static CACHE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Whether `query`, typed into the search of a test build, was for a room: `room open`, or `room` and its code.
+#[cfg(feature = "room-test")]
+pub fn typed(query: &str, player: &Arc<crate::player::Player>, cache: &std::path::Path) -> bool {
+    const PIPE: &str = "wss://rooms.fireis.my.id/";
+    const SONGS: &str = "dQw4w9WgXcQ,5F28ye50-Kc,BSTsnWoslP4,9sBktY09RpU,9II3OGZETo4";
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let query = query.trim().to_lowercase();
+    let Some(what) = query.strip_prefix("room ").map(str::trim) else { return false };
+    // It comes with every letter.
+    let open_one = what == "open";
+    if !(open_one || what.len() == 6) || BUSY.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let _ = CACHE.set(cache.to_path_buf());
+    let (code, player) = (what.to_uppercase(), player.clone());
+    std::thread::spawn(move || {
+        let tell = |s: &str| player.say(s);
+        tell("Room: connecting");
+        // The notification is what lets Android go on with the screen off.
+        #[cfg(target_os = "android")]
+        crate::os::show(&crate::os::Playing {
+            title: "Room test",
+            artist: "Nadavoria",
+            album: "",
+            playing: true,
+            buffering: false,
+            live: true,
+            position_ms: 0,
+            duration_ms: 0,
+        });
+        let done = if open_one {
+            open(PIPE, SONGS, 1.0, None, &[], &tell)
+        } else {
+            join(PIPE, &code, 1.0, None, f64::INFINITY, &tell)
+        };
+        tell(&done.map_or_else(|e| format!("Room: {e}"), |()| "Room: over".into()));
+        #[cfg(target_os = "android")]
+        crate::os::hide();
+        BUSY.store(false, std::sync::atomic::Ordering::Relaxed);
+    });
+    true
+}
+
 /// Songs, an engine and what it tells.
 struct Deck {
     engine: Engine,
@@ -54,7 +103,8 @@ impl Deck {
     fn fetch(&mut self, ids: &[String]) -> Result<()> {
         let yt = Arc::new(InnerTube::new(Http::new(None)?, Origins::default()));
         let resolver = Arc::new(Resolver::new(yt, Quality::Best));
-        let cache = Cache::open(&Paths::from_env().cache, 2 << 30)?;
+        let cache = CACHE.get().cloned().unwrap_or_else(|| Paths::from_env().cache);
+        let cache = Cache::open(&cache, 2 << 30)?;
         for id in ids {
             self.songs.push(cache.track(&Track { video_id: id.clone(), ..Track::default() }, &resolver)?);
         }
@@ -101,12 +151,12 @@ fn plan(words: &[String]) -> Vec<(f64, String)> {
     words.iter().filter_map(|w| w.split_once('@').and_then(|(d, t)| Some((t.parse().ok()?, d.into())))).collect()
 }
 
-fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]) -> Result<()> {
+fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String], tell: &dyn Fn(&str)) -> Result<()> {
     let ids: Vec<String> = ids.split(',').map(String::from).collect();
     let mut deck = Deck::new(volume, side);
     deck.fetch(&ids)?;
     let mut link = Link::open(&Http::new(None)?, url)?;
-    println!("code {}", link.code.as_deref().unwrap_or_default());
+    tell(&format!("code {}", link.code.as_deref().unwrap_or_default()));
     let mut plan = plan(words);
     let begun = stamp();
     deck.play(0, 0.0);
@@ -125,6 +175,7 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
                 let got = now_us();
                 link.say(n, &Say::Answer { asked, got, sent: now_us() })?;
             }
+            Some(Heard::Said(n, Say::Off(ms))) => println!("{:8.2} friend {n} is off {ms:+.1} ms", stamp()),
             Some(Heard::Left(n)) => println!("{:8.2} left {n}", stamp()),
             _ => {}
         }
@@ -171,7 +222,7 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
     }
 }
 
-fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -> Result<()> {
+fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64, tell: &dyn Fn(&str)) -> Result<()> {
     let mut link = Link::join(&Http::new(None)?, url, code)?;
     let mut deck = Deck::new(volume, side);
     let (mut clock, mut follow) = (Clock::default(), Follow::default());
@@ -181,6 +232,7 @@ fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -
     let (mut asked, mut answers, mut ask_at) = (0, 0, now_us());
     let begun = stamp();
     let mut last = vec![];
+    let mut tell_at = 0;
     while stamp() - begun < seconds {
         // Fetching the songs would hold up the answers.
         if now_us() >= ask_at && !deck.songs.is_empty() {
@@ -225,6 +277,11 @@ fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -
                     let off = at - place.at(when + ahead);
                     println!("{:8.2} off {:+7.1} ms", stamp(), off * 1e3);
                     last.push(off * 1e3);
+                    if when >= tell_at {
+                        tell_at = when + TELL;
+                        link.say(0, &Say::Off(off * 1e3))?;
+                        tell(&format!("In the room: {:+.0} ms", off * 1e3));
+                    }
                     match follow.look(off, when) {
                         Do::Nothing => {}
                         Do::Bend(by) => {
@@ -261,11 +318,11 @@ pub fn run(args: &[String]) -> bool {
     let volume = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let done = match (args.first().map(String::as_str), args.get(1), args.get(2)) {
         (Some("open"), Some(url), Some(ids)) => {
-            open(url, ids, volume, args.get(4).and_then(side), args.get(5..).unwrap_or_default())
+            open(url, ids, volume, args.get(4).and_then(side), args.get(5..).unwrap_or_default(), &|s| println!("{s}"))
         }
         (Some("join"), Some(url), Some(code)) => {
             let seconds = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(f64::INFINITY);
-            join(url, code, volume, args.get(4).and_then(side), seconds)
+            join(url, code, volume, args.get(4).and_then(side), seconds, &|_| {})
         }
         _ => Err(Error::Refused("--room open <pipe> <ids>, or --room join <pipe> <code>".into())),
     };
