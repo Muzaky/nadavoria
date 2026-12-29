@@ -127,6 +127,8 @@ pub struct Settings {
     pub wifi_only: bool,
     /// Others see it, so only when asked for.
     pub discord: bool,
+    /// The short status on Discord names the app instead of the song.
+    pub discord_names_app: bool,
     /// Japanese lyrics in Latin letters, too.
     pub romaji: bool,
     /// Ask GitHub for a newer version, at the start and once a day.
@@ -163,6 +165,7 @@ impl Default for Settings {
             endless: true,
             wifi_only: true,
             discord: false,
+            discord_names_app: false,
             romaji: false,
             look_for_updates: true,
             theme: String::new(),
@@ -245,7 +248,7 @@ mod tests {
         let s: Settings = read_json(&p);
         assert_eq!((&*s.proxy, s.cache_limit_mb, s.close_to_tray), ("x", 2048, true));
         let s: Settings = read_json(&d.path().join("absent.json"));
-        assert!(s.close_to_tray && s.wifi_only && !s.discord && !s.romaji);
+        assert!(s.close_to_tray && s.wifi_only && !s.discord && !s.discord_names_app && !s.romaji);
         assert!(!d.path().join("absent.json.bad").exists());
     }
 

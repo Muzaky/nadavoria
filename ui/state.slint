@@ -127,6 +127,8 @@ export global Prefs {
     in property <bool> close-to-tray;
     in property <bool> endless;
     in property <bool> discord;
+    // The short status there is the app, not the song.
+    in property <bool> discord-names-app;
     in property <bool> look-for-updates;
     in property <int> limit-mb;
     in property <string> used;
@@ -307,6 +309,7 @@ export global Backend {
     callback set-close-to-tray(bool);
     callback set-endless(bool);
     callback set-discord(bool);
+    callback set-discord-names-app(bool);
     callback set-look-for-updates(bool);
     callback look-for-update();
     callback update();

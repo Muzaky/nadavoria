@@ -1,7 +1,7 @@
 import { AboutSlint } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Button, Chip, Cover, Field, Icon, Link, Mark, Ring, Scroll, Switch, Title } from "controls.slint";
-import { Backend, Have, Look, Offer, Prefs, Update } from "state.slint";
+import { Backend, Have, Look, Now, Offer, Prefs, Update } from "state.slint";
 
 component Heading inherits Title {
     font-size: Theme.title-size * 0.56;
@@ -144,6 +144,92 @@ component Tile inherits Rectangle {
         }
     }
     Ring { height: 86px; y: 0; on: scope.has-focus; radius: pane.border-radius + 2px; }
+}
+
+// How one looks to others on Discord: the short status under the name.
+component Presence inherits Rectangle {
+    in property <string> name;
+    in property <string> status;
+    in property <bool> on;
+    callback clicked;
+    horizontal-stretch: 1;
+    // The same width for both, however long the song's name is.
+    preferred-width: 0px;
+    height: 72px + label.preferred-height;
+    accessible-role: radio-button;
+    accessible-label: root.name;
+    accessible-description: "Your status reads: " + root.status;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+        pane := Rectangle {
+            x: 4px;
+            y: 4px;
+            width: root.width - 8px;
+            height: 56px;
+            border-radius: min(12px, Theme.corner-radius);
+            background: Theme.text.with-alpha(touch.has-hover ? 0.12 : 0.08);
+            animate background { duration: Theme.quick; }
+            Rectangle {
+                x: 12px;
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                background: Theme.text.with-alpha(0.14);
+                Icon { text: "\u{E77B}"; font-size: 15px; color: Theme.dim; }
+            }
+            // Online, in Discord's green.
+            Rectangle { x: 36px; y: 35px; width: 11px; height: 11px; border-radius: 5.5px; background: #3ba55d; }
+            VerticalLayout {
+                x: 58px;
+                width: parent.width - 70px;
+                alignment: center;
+                spacing: 1px;
+                Text { text: "You"; color: Theme.text; font-size: Theme.text-size; font-weight: 600; accessible-role: none; }
+                HorizontalLayout {
+                    spacing: 5px;
+                    Icon { horizontal-stretch: 0; text: "\u{EC4F}"; font-size: Theme.small-size; color: #3ba55d; }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.status;
+                        color: Theme.dim;
+                        font-size: Theme.small-size;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            x: 1px;
+            y: 1px;
+            width: root.width - 2px;
+            height: pane.height + 6px;
+            border-radius: pane.border-radius + 3px;
+            border-width: 2px;
+            border-color: Theme.accent;
+            opacity: root.on ? 1 : touch.has-hover ? 0.4 : 0;
+            animate opacity { duration: Theme.quick; }
+        }
+        label := Text {
+            x: 4px;
+            y: 68px;
+            width: root.width - 8px;
+            text: root.name;
+            color: root.on ? Theme.text : Theme.dim;
+            font-size: Theme.small-size;
+            font-weight: 600;
+            accessible-role: none;
+        }
+    }
+    Ring { height: 64px; y: 0; on: scope.has-focus; radius: pane.border-radius + 2px; }
 }
 
 // A theme of the list, and what can be done about it.
@@ -371,6 +457,29 @@ export component SettingsView inherits Scroll {
                 note: "Shows the song you play on your Discord profile, where others see it. Needs the Discord app on this PC.";
                 on: Prefs.discord;
                 clicked => { Backend.set-discord(!Prefs.discord); }
+            }
+            if Prefs.discord: VerticalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    spacing: 2px;
+                    Label { text: "Status under your name"; }
+                    Note { text: "Your Discord profile shows the song and Nadavoria with both."; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Presence {
+                        name: "Music";
+                        status: Now.title != "" ? Now.title : "The song you play";
+                        on: !Prefs.discord-names-app;
+                        clicked => { Backend.set-discord-names-app(false); }
+                    }
+                    Presence {
+                        name: "Nadavoria";
+                        status: "Nadavoria";
+                        on: Prefs.discord-names-app;
+                        clicked => { Backend.set-discord-names-app(true); }
+                    }
+                }
             }
         }
 
