@@ -8,15 +8,18 @@ export component PlayBar inherits Rectangle {
     callback people();
     out property <length> people-middle: extras.x + friends.x + friends.width / 2;
     // The middle of the moon, from the player's left edge.
-    out property <length> moon-middle: extras.x + moon.x + moon.width / 2;
+    out property <length> moon-middle: extras.x + moon.x + moon.width / 2 + 2px;
     // How far the picture is on its way to the page: 0 it lies here, 1 it is gone.
     in property <float> away;
     out property <length> slot: Theme.pixel ? 16px : 12px;
     out property <length> slot-side: self.height - 2 * self.slot;
     property <bool> roomy: self.width >= 1040px;
+    property <bool> wide: self.width >= 1360px;
     // What plays, how it plays, and what else there is: the middle part, and one on each side.
     // The middle gives way before its time runs under the buttons beside it.
-    property <length> centre: clamp(min(self.width * 0.4, self.width - 2 * extras.preferred-width - 32px), 280px, 560px);
+    property <length> centre: clamp(min(self.width * 0.4, self.width - 2 * root.beside - 64px), 280px, 560px);
+    // The room that the friends' button takes with a number in it is kept for it, so that nothing shifts.
+    property <length> beside: extras.preferred-width - friends.preferred-width + max(friends.preferred-width, root.wide ? 96px : 60px);
     property <length> wing: (self.width - self.centre) / 2;
     // In somebody else's room.
     property <string> theirs: Together.host + " picks the music";
@@ -191,9 +194,11 @@ export component PlayBar inherits Rectangle {
     extras := HorizontalLayout {
         x: root.width - self.width - 16px;
         width: self.preferred-width;
+        spacing: 4px;
+        // The two that open something of their own stand a little apart from the quiet ones.
         VerticalLayout {
             alignment: center;
-            padding-right: root.roomy ? 12px : 0px;
+            padding-right: 4px;
             Toggle {
                 icon: "\u{E720}";
                 text: "Lyrics";
@@ -207,12 +212,10 @@ export component PlayBar inherits Rectangle {
         }
         friends := VerticalLayout {
             alignment: center;
-            padding-left: 6px;
-            padding-right: 4px;
             Toggle {
                 icon: "\u{E716}";
-                text: Together.count;
-                short: Together.phase != 4;
+                text: Together.phase == 4 ? Together.count : "Friends";
+                short: Together.phase != 4 && !root.wide;
                 accessible-label: self.tip;
                 tip: Together.phase == 4 ? "Listening together, " + Together.count + (Together.count == 1 ? " person" : " people") : "Listen with friends";
                 key: "G";
@@ -222,6 +225,7 @@ export component PlayBar inherits Rectangle {
         }
         moon := VerticalLayout {
             alignment: center;
+            padding-left: 4px;
             IconButton {
                 icon: "\u{E708}";
                 label: Sleep.kind == 1 ? "Sleep timer, " + Sleep.left + " left" : Sleep.kind == 2 ? "Sleep timer, stops after this song" : "Sleep timer";
@@ -233,7 +237,7 @@ export component PlayBar inherits Rectangle {
             }
         }
         // The narrowest window has no room for it; the key and the tray's menu do the same.
-        if root.width >= 840px: VerticalLayout {
+        if root.width >= 960px: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: "\u{EE49}";
@@ -253,10 +257,11 @@ export component PlayBar inherits Rectangle {
                 clicked => { root.mute(); }
             }
         }
-        VerticalLayout {
+        // Nor for this: the arrow keys do the same.
+        if root.width >= 760px: VerticalLayout {
             alignment: center;
             Slider {
-                width: root.roomy ? 100px : root.width >= 760px ? 76px : 40px;
+                width: root.wide ? 100px : 72px;
                 label: "Volume";
                 value: Now.volume;
                 value-text: Math.round(Now.volume * 100) + " %";

@@ -416,6 +416,7 @@ export component Toggle inherits Rectangle {
     property <color> ink: root.on ? Theme.background-end : Theme.text;
     animate ink { duration: Theme.quick; }
     width: root.short ? 36px : label.preferred-width + 52px;
+    animate width { duration: Theme.travel; easing: ease-out; }
     height: 36px;
     border-radius: min(self.height / 2, Theme.corner-radius);
     background: root.on ? Theme.text : touch.has-hover ? Theme.text.with-alpha(0.18) : Theme.text.with-alpha(0.1);
@@ -441,14 +442,16 @@ export component Toggle inherits Rectangle {
             clicked => { root.clicked(); }
         }
         Icon {
-            x: root.short ? 0px : 14px;
-            width: root.short ? root.width : 18px;
+            x: root.short ? 9px : 14px;
+            animate x { duration: Theme.travel; easing: ease-out; }
+            width: 18px;
             text: root.icon;
             color: root.ink;
         }
         label := Text {
             x: 38px;
-            visible: !root.short;
+            opacity: root.short ? 0 : 1;
+            animate opacity { duration: Theme.quick; }
             text: root.text;
             color: root.ink;
             font-size: Theme.small-size;
