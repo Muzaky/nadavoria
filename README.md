@@ -46,7 +46,8 @@ One 15 MB program with no background service and no open port.
 - **Downloads** that play offline.
 - **Windows integration**: media keys, the media flyout, a tray icon, and control by keyboard throughout.
 - **Discord Rich Presence**, if you switch it on: your profile shows the song, artist, album, cover and progress,
-  with the Nadavoria logo and a "Get Nadavoria" button that leads here.
+  with the Nadavoria logo and a "Get Nadavoria" button that leads here. The short status under your name is the song, or
+  Nadavoria if you prefer.
 - **Updates itself** when you say so: it tells you when a new version is out, and one click puts it in place.
 - **A window in the colour of the cover** that plays, and theme files to change everything about the look.
 - **Endless play and radio:** when your queue ends, similar songs follow. **Start radio** in a song's menu plays songs

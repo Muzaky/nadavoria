@@ -8,6 +8,9 @@ Agreed with the owner on 2026-12-26.
 album, the cover, and the progress. Live streams have no progress. So that others
 find the app, the cover carries its logo and there is a "Get Nadavoria" button; both lead to the GitHub page.
 
+**The short status** under the name, as in the member list, is the title of the song, as with Spotify, or
+"Nadavoria": Settings has a preview of each to choose from. The card itself says "Listening to Nadavoria" with both.
+
 **When:** it follows song change and seek within about 4 seconds, since Discord takes 5 updates in 20 seconds. Pause and
 stop clear it, as Discord documents no paused state. Quitting or switching it off clears it. Without Discord nothing
 happens; while a song plays the app looks for it every 15 seconds.

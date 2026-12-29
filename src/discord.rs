@@ -52,12 +52,14 @@ unsafe extern "system" {
 /// Shows songs until it is dropped, which clears the profile.
 pub struct Discord {
     tell: Sender<Option<Value>>,
-    /// The song told last, its length, and when it began.
-    told: Option<(String, u64, u64)>,
+    /// The short status under the user's name is the app, not the song.
+    pub names_app: bool,
+    /// The song told last, its length, when it began, and `names_app` then.
+    told: Option<(String, u64, u64, bool)>,
 }
 
 impl Discord {
-    pub fn start() -> Discord {
+    pub fn start(names_app: bool) -> Discord {
         let (tell, songs) = channel();
         let spawned = std::thread::Builder::new()
             .name("discord".into())
@@ -66,7 +68,7 @@ impl Discord {
         if let Err(e) = spawned {
             log::line(&format!("no thread for discord: {e}"));
         }
-        Discord { tell, told: None }
+        Discord { tell, names_app, told: None }
     }
 
     /// Cheap when nothing changed, as it comes with every move of the position.
@@ -87,17 +89,20 @@ impl Discord {
         }
         let began = now_ms.saturating_sub((s.position_s * 1000.0) as u64);
         let length = if s.live { 0 } else { (s.duration_s * 1000.0) as u64 };
-        if let Some((id, was, at)) = &self.told
+        if let Some((id, was, at, named)) = &self.told
             && *id == t.video_id
+            && *named == self.names_app
             && was.abs_diff(length) < 1000
             // The clock stands while it waits for bytes; it is set right once, after that.
             && (length == 0 || s.buffering || at.abs_diff(began) <= DRIFT_MS)
         {
             return None;
         }
-        self.told = Some((t.video_id.clone(), length, began));
+        self.told = Some((t.video_id.clone(), length, began, self.names_app));
         let mut a = json!({
             "type": 2,
+            // 0 is the app's name, 2 the details.
+            "status_display_type": if self.names_app { 0 } else { 2 },
             "details": text(&t.title),
             "details_url": format!("https://music.youtube.com/watch?v={}", t.video_id),
             "assets": { "small_image": LOGO, "small_text": "Nadavoria for Windows", "small_url": HOME },
@@ -375,7 +380,7 @@ mod tests {
         };
         let s =
             Snapshot { track: Some(track), playing: true, position_s: 10.0, duration_s: 200.0, ..Snapshot::default() };
-        (Discord { tell: channel().0, told: None }, s)
+        (Discord { tell: channel().0, names_app: false, told: None }, s)
     }
 
     #[test]
@@ -384,6 +389,7 @@ mod tests {
         let told = d.news(&s, 1_000_000).unwrap().unwrap();
         let want = json!({
             "type": 2,
+            "status_display_type": 2,
             "details": "Diri",
             "details_url": "https://music.youtube.com/watch?v=id",
             "state": "Tulus",
@@ -419,6 +425,9 @@ mod tests {
         assert!(d.news(&s, 1_020_000).is_some(), "it waited");
         s.position_s = 100.0;
         assert!(d.news(&s, 1_020_000).is_some(), "a seek");
+        d.names_app = true;
+        assert_eq!(d.news(&s, 1_020_000).unwrap().unwrap()["status_display_type"], 0);
+        assert!(d.news(&s, 1_020_000).is_none());
         s.playing = false;
         assert_eq!(d.news(&s, 1_020_000), Some(None));
         assert_eq!(d.news(&s, 1_030_000), None);
