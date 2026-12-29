@@ -28,6 +28,8 @@ component ListRow inherits Rectangle {
 
 export component ListsSheet inherits Rectangle {
     in property <length> foot;
+    // The field lets go of the focus, which must not stay in here: a hidden sheet would lose it.
+    callback rested();
     // Under the sheet's title, down to the foot.
     property <length> room: root.height - 48px - 64px - 12px - root.foot;
     property <bool> shown: Lists.open;
@@ -37,7 +39,7 @@ export component ListsSheet inherits Rectangle {
     init => { root.follow(); }
     function follow() {
         // Away from the field, so that the on-screen keyboard goes. Only then: the frame may hold the keys.
-        if (root.typing) { rest.focus(); }
+        if (root.typing) { root.rested(); }
         if (root.shown) {
             name.text = "";
             list.content-y = 0px;
@@ -46,7 +48,6 @@ export component ListsSheet inherits Rectangle {
     }
     function make() { if (!name.text.is-empty && !Lists.changing) { Backend.put-in-new(name.text); } }
     visible: sheet.visible;
-    rest := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
 
     sheet := Bottom {
         title: "Add to playlist";

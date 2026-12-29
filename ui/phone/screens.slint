@@ -39,6 +39,7 @@ export component Screens inherits Rectangle {
         pages := PagesView {
             head: root.head;
             visible: Page.nav != Nav.settings;
+            rested => { rest.focus(); }
         }
         if Page.nav == Nav.settings: SettingsView { head: root.head; }
         // The clock stays readable over what is scrolled under it.
@@ -51,11 +52,13 @@ export component Screens inherits Rectangle {
     PlayerView { head: root.head; foot: root.foot; sleep => { root.sleeping = true; } }
     lyrics := LyricsView { head: root.head; foot: root.foot; }
     MenuSheet { foot: root.foot; }
-    ListsSheet { foot: root.floor; }
+    ListsSheet { foot: root.floor; rested => { rest.focus(); } }
     Bottom {
         open <=> root.sleeping;
         title: "Sleep timer";
         foot: root.foot;
         SleepChoices { chosen => { root.sleeping = false; } }
     }
+    // Away from a field, so that the on-screen keyboard goes.
+    rest := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
 }
