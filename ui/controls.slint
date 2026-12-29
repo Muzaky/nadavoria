@@ -463,6 +463,8 @@ export component Toggle inherits Rectangle {
 
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
+    // With the word that a phone's keyboard still keeps to itself.
+    out property <string> whole: input.text + input.preedit-text;
     out property <bool> focused: input.has-focus;
     in property <string> placeholder;
     in property <string> label: root.placeholder;

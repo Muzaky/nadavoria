@@ -46,7 +46,7 @@ export component ListsSheet inherits Rectangle {
         }
         sheet.open = root.shown;
     }
-    function make() { if (!name.text.is-empty && !Lists.changing) { Backend.put-in-new(name.text); } }
+    function make() { if (!name.whole.is-empty && !Lists.changing) { Backend.put-in-new(name.whole); } }
     visible: sheet.visible;
 
     sheet := Bottom {
@@ -78,7 +78,7 @@ export component ListsSheet inherits Rectangle {
                     Button {
                         height: 48px;
                         text: "Create";
-                        enabled: !name.text.is-empty && !Lists.changing;
+                        enabled: !name.whole.is-empty && !Lists.changing;
                         clicked => { root.make(); }
                     }
                 }
