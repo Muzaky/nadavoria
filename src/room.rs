@@ -25,6 +25,8 @@ const BEND_PPM: i32 = 5000;
 const QUIET: Micros = 1_000_000;
 /// How long the sound takes to start after a jump, until one was seen; measured on Windows.
 const LEAD: f64 = 0.25;
+/// How long a player may be a song before or after the room.
+const SEAM: Micros = 2_000_000;
 /// Being later than this after a jump is a slow network, not a slow start.
 const SLOW: f64 = 1.5;
 
@@ -82,13 +84,15 @@ pub struct Follow {
     bend: i32,
     quiet_until: Micros,
     jumped: bool,
+    /// Since when another song plays here than in the room.
+    apart: Option<Micros>,
     /// How long the sound takes to start after a jump.
     lead: f64,
 }
 
 impl Default for Follow {
     fn default() -> Follow {
-        Follow { bend: 0, quiet_until: 0, jumped: false, lead: LEAD }
+        Follow { bend: 0, quiet_until: 0, jumped: false, apart: None, lead: LEAD }
     }
 }
 
@@ -117,9 +121,22 @@ impl Follow {
         Do::Bend(bend)
     }
 
+    /// Whether to go to the room's song. At the seam of two songs one player is there a little sooner than
+    /// the other, and what the host tells takes its way, so a neighbour is waited for.
+    pub fn elsewhere(&mut self, here: Option<usize>, song: usize, now: Micros) -> bool {
+        match here {
+            Some(h) if h == song => {
+                self.apart = None;
+                false
+            }
+            Some(h) if h.abs_diff(song) == 1 => now - *self.apart.get_or_insert(now) > SEAM,
+            _ => true,
+        }
+    }
+
     /// The player goes to the room's place, for whatever reason. Says how much further to aim.
     pub fn jump(&mut self, now: Micros) -> f64 {
-        (self.bend, self.jumped, self.quiet_until) = (0, true, now + QUIET);
+        (self.bend, self.jumped, self.apart, self.quiet_until) = (0, true, None, now + QUIET);
         self.lead
     }
 }
@@ -214,6 +231,21 @@ mod tests {
         let mut f = Follow::default();
         assert_eq!(f.look(-9.0, 0), Do::Jump(LEAD));
         assert_eq!(f.look(-6.0, 4 * S), Do::Jump(LEAD));
+    }
+
+    #[test]
+    fn at_the_seam_of_two_songs_nobody_jumps() {
+        let mut f = Follow::default();
+        assert!(f.elsewhere(None, 0, 0));
+        assert!(!f.elsewhere(Some(0), 0, S));
+        // The next song has begun here, and the room follows within the second.
+        assert!(!f.elsewhere(Some(1), 0, 10 * S));
+        assert!(!f.elsewhere(Some(1), 0, 11 * S));
+        assert!(!f.elsewhere(Some(1), 1, 11 * S));
+        // The host went on to the next song by hand: it is still another one after a while.
+        assert!(!f.elsewhere(Some(1), 2, 60 * S));
+        assert!(f.elsewhere(Some(1), 2, 63 * S));
+        assert!(f.elsewhere(Some(1), 5, 70 * S));
     }
 
     #[test]

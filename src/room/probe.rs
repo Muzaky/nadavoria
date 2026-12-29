@@ -31,8 +31,9 @@ const LOOK: Duration = Duration::from_millis(10);
 const SECOND: Micros = 1_000_000;
 /// The host tells its place again once friends would be this wrong about it.
 const WRONG: f64 = 0.010;
-/// Questions asked on joining, a quarter of a second apart; then one a minute.
+/// Questions asked on joining, close together, and how many answers to wait for; then one a minute.
 const QUICK: u32 = 5;
+const ENOUGH: u32 = 3;
 
 /// Songs, an engine and what it tells.
 struct Deck {
@@ -173,34 +174,37 @@ fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -
     let mut deck = Deck::new(volume, side);
     let (mut clock, mut follow) = (Clock::default(), Follow::default());
     let mut now: Option<(usize, Place)> = None;
-    // The song that plays here, and until when it may be another than the room's.
-    let (mut here, mut patient) = (None, 0);
-    let (mut asked, mut ask_at) = (0, now_us());
+    // The song that plays here.
+    let mut here = None;
+    let (mut asked, mut answers, mut ask_at) = (0, 0, now_us());
     let begun = stamp();
     let mut last = vec![];
     while stamp() - begun < seconds {
-        if now_us() >= ask_at {
+        // Fetching the songs would hold up the answers.
+        if now_us() >= ask_at && !deck.songs.is_empty() {
             asked += 1;
-            ask_at = now_us() + if asked < QUICK { SECOND / 4 } else { 60 * SECOND };
+            ask_at = now_us() + if asked < QUICK { SECOND / 16 } else { 60 * SECOND };
             link.say(0, &Say::Ask(now_us()))?;
         }
-        let mut news = false;
         match link.listen(LOOK)? {
             Some(Heard::Said(_, Say::Answer { asked, got, sent })) => {
                 let back = now_us();
                 clock.answer(asked, (got, sent), back);
+                answers += 1;
                 let way = (back - asked - (sent - got)) as f64 / 1e3;
                 let ahead = clock.ahead(back).unwrap_or(0);
                 println!("{:8.2} clock ahead {ahead} us, this way {way:.1} ms", stamp());
             }
             Some(Heard::Said(_, Say::Songs(ids))) => deck.fetch(&ids)?,
             Some(Heard::Said(_, Say::Now { song, place })) => {
-                news = now.is_none_or(|(s, p)| s != song || p.playing != place.playing);
                 now = Some((song, place));
             }
             _ => {}
         }
         let (Some(ahead), Some((song, place))) = (clock.ahead(now_us()), now) else { continue };
+        if answers < ENOUGH {
+            continue;
+        }
         if !place.playing {
             if here.take().is_some() {
                 deck.engine.send(Cmd::Pause);
@@ -208,11 +212,7 @@ fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -
             }
             continue;
         }
-        if news && here.is_some_and(|h: usize| h.abs_diff(song) == 1) {
-            // At the seam of two songs one is there a little sooner than the other.
-            patient = now_us() + 2 * SECOND;
-        }
-        if here.is_none() || (here != Some(song) && now_us() > patient) {
+        if follow.elsewhere(here, song, now_us()) {
             deck.go(song, &place, ahead, follow.jump(now_us()));
             here = Some(song);
         }
