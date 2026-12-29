@@ -576,7 +576,8 @@ impl JavaHelper {
                 anchor_y,
                 cursor_height,
                 input_type,
-                show_cursor_handles,
+                // Nadavoria: a field that shows no cursor has none to drag either.
+                show_cursor_handles && data.cursor_rect_size.width > 0.,
             )?;
 
             Ok(())
