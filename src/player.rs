@@ -675,9 +675,13 @@ impl Player {
         Ok(found)
     }
 
+    /// What knows about music videos, unless somebody wants them as they are.
+    pub fn skips(&self) -> Option<&Skips> {
+        self.skips.get().filter(|_| self.lock().skip)
+    }
+
     fn about(&self, t: &Track) -> About {
-        let skips = self.skips.get().filter(|_| self.lock().skip);
-        skips.map_or_else(About::default, |s| s.about(t))
+        self.skips().map_or_else(About::default, |s| s.about(t))
     }
 
     /// The track's file, which knows what to leave out of it.

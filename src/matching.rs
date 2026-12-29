@@ -159,7 +159,7 @@ fn names(credit: &str) -> HashSet<String> {
         let kept: String = w.iter().filter(|w| !matches!(&***w, "the" | "and")).map(|w| &**w).collect();
         if kept.is_empty() { w.concat() } else { kept }
     };
-    let split = credit.replace(" feat. ", ",").replace(" ft. ", ",").replace(" featuring ", ",");
+    let split = credit.to_lowercase().replace(" feat. ", ",").replace(" ft. ", ",").replace(" featuring ", ",");
     let mut all: HashSet<String> = split.split([',', '&', ';', '、']).map(name).collect();
     all.insert(name(credit));
     all.remove("");
@@ -192,15 +192,23 @@ fn judge(want: &Track, got: &Track) -> Option<u32> {
     }
 }
 
-/// The song that a music video is of, when that has more than the song: a scene before it, or words after it.
+/// A video's title without the artist, whom many have in it: `X - Song (Official Video)`, or the other way round.
+pub fn bare(video: &Track) -> String {
+    let who = names(&video.artist);
+    let is_artist = |part: &str| !names(part.split(['(', '[', '|']).next().unwrap_or_default()).is_disjoint(&who);
+    let parts: Vec<&str> = video.title.split(" - ").filter(|p| !is_artist(p)).collect();
+    if parts.is_empty() { video.title.clone() } else { parts.join(" - ") }
+}
+
+/// The song that a music video is of. The video may be longer: a scene before it, or words after it.
 pub fn song_of(video: &Track, all: &[Track]) -> Option<Track> {
     // The length is what differs, so nothing but the same name will do.
-    let same = Track { duration_s: 0, ..video.clone() };
+    let same = Track { duration_s: 0, title: bare(video), ..video.clone() };
     let fits = |t: &&Track| {
         t.duration_s >= 60
             && t.video_id != video.video_id
             && judge(&same, t).is_some()
-            && (video.duration_s == 0 || (t.duration_s + CLOSE..t.duration_s * 3).contains(&video.duration_s))
+            && (video.duration_s == 0 || (t.duration_s - NEAR..t.duration_s * 3).contains(&video.duration_s))
     };
     all.iter().find(fits).cloned()
 }
@@ -394,9 +402,17 @@ mod tests {
         assert_eq!(song_of(&video, &[live]), None);
         let video = |long| Track { duration_s: long, video_id: "v".into(), ..t("Menari-nari", "Raim laode", 0) };
         assert_eq!(song_of(&video(0), std::slice::from_ref(&song)), Some(song.clone()));
-        assert_eq!(song_of(&video(275), std::slice::from_ref(&song)), None, "it has no more than the song");
+        assert_eq!(song_of(&video(260), std::slice::from_ref(&song)), Some(song.clone()));
+        let mangu = t("MANGU", "Fourtwnty Featuring Charita Utami", 263);
+        assert!(song_of(&t("MANGU ", "Fourtwnty", 270), &[mangu]).is_some());
         assert_eq!(song_of(&video(200), std::slice::from_ref(&song)), None);
-        assert_eq!(song_of(&video(3600), &[song]), None, "a concert, or the song over and over");
+        assert_eq!(song_of(&video(3600), std::slice::from_ref(&song)), None, "a concert, or the song over and over");
+        for title in ["Raim Laode - Menari-nari (Official Music Video)", "Menari-nari - Raim Laode [Official Video]"] {
+            let video = Track { title: title.into(), ..video(389) };
+            assert!(!bare(&video).contains("Raim"), "{title}");
+            assert_eq!(song_of(&video, std::slice::from_ref(&song)), Some(song.clone()), "{title}");
+        }
+        assert_eq!(bare(&t("Raim Laode", "Raim Laode", 1)), "Raim Laode");
     }
 
     #[test]

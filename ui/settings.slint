@@ -453,8 +453,8 @@ export component SettingsView inherits Scroll {
                 clicked => { Backend.set-blend(!Prefs.blend); }
             }
             Switch {
-                text: "Skip non-music parts";
-                note: "Leaves out talking, scenes and silence in music videos. Uses SponsorBlock data.";
+                text: "Songs instead of music videos";
+                note: "A video without a song of its own skips talking, scenes and silence. Uses SponsorBlock data.";
                 on: Prefs.skip;
                 clicked => { Backend.set-skip(!Prefs.skip); }
             }

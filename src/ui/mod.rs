@@ -18,6 +18,7 @@ pub mod scene;
 pub mod shell;
 mod sleep;
 mod theirs;
+mod videos;
 pub mod views;
 
 use std::{
@@ -242,6 +243,8 @@ struct Ui {
     watch: Timer,
     images: RefCell<Images>,
     queue_version: Cell<u64>,
+    /// A song of a video is being looked for.
+    looking: Cell<bool>,
     downloads: RefCell<Vec<Coming>>,
     /// The network as it is, and the downloads that wait for their turn.
     offline: offline::Kept,
@@ -438,6 +441,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         watch: Timer::default(),
         images: RefCell::new(images),
         queue_version: Cell::new(u64::MAX),
+        looking: Cell::new(false),
         downloads: RefCell::default(),
         offline: Default::default(),
         accounts: RefCell::default(),
@@ -807,6 +811,7 @@ impl Ui {
         on!(on_set_skip, |ui, on| {
             ui.change(|s| s.skip = on);
             ui.app.player.set_skip(on);
+            ui.outdated();
         });
         on!(on_set_look_for_updates, |ui, on| {
             ui.change(|s| s.look_for_updates = on);
@@ -1465,6 +1470,8 @@ impl Ui {
                     v.queued = Some(ui.app.player.snapshot().queue_version);
                 }
                 drop(views);
+                ui.put_songs();
+                ui.look_for_songs();
                 ui.lay_out();
                 ui.load_more(ticket, left - 1);
             },
@@ -1472,6 +1479,8 @@ impl Ui {
     }
 
     fn show_page(self: &Rc<Self>) {
+        self.put_songs();
+        self.look_for_songs();
         self.show_downloads();
         let p = Page::get(&self.window);
         let views = self.views.borrow();

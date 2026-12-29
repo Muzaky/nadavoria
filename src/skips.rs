@@ -1,6 +1,6 @@
-//! What of a song's video is not music, such as a scene before it begins. People mark such parts for SponsorBlock,
-//! https://sponsor.ajay.app, whose data is under CC BY-NC-SA 4.0. For a video that nobody marked, the song itself
-//! is looked for. What came of it is kept for a day.
+//! What is not music in a song's video, such as a scene before it begins, is not wanted. If YouTube Music has the song
+//! without the video, that one takes its place. If not, the parts are left out that people marked for SponsorBlock,
+//! https://sponsor.ajay.app, whose data is under CC BY-NC-SA 4.0.
 
 use std::{
     collections::BTreeMap,
@@ -25,9 +25,14 @@ const AGENT: &str = concat!("Nadavoria/", env!("CARGO_PKG_VERSION"));
 /// The song waits for the answer. When none came, nobody is asked for a while.
 const PATIENCE: Duration = Duration::from_secs(2);
 const PAUSE: Duration = Duration::from_secs(60);
+/// YouTube refuses whoever searches too much, and then it is left alone.
+const REFUSED: Duration = Duration::from_secs(30 * 60);
 const MAX_ANSWER: u64 = 1 << 20;
-/// An answer is asked for again after a day, and so many songs are remembered.
+/// Marks are asked for again after a day, a song after a month, and one that was not there after a week.
 const FRESH_S: u64 = 24 * 60 * 60;
+const SONG_S: u64 = 30 * FRESH_S;
+const NO_SONG_S: u64 = 7 * FRESH_S;
+/// So many videos are remembered.
 const MOST: usize = 2000;
 /// A part marked for a video of another length is of another cut of it, in seconds.
 const SAME: f64 = 2.0;
@@ -42,13 +47,21 @@ const MUSIC: f64 = 5.0;
 /// A part as it was marked: from, to, and how long the video was then, in seconds.
 pub type Mark = (f64, f64, f64);
 
-/// What is known about a video.
+/// What is known about a video, and since when.
 #[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct About {
+struct Known {
     asked: u64,
+    marks: Vec<Mark>,
+    looked: u64,
+    song: Option<Track>,
+}
+
+/// What to play for a video.
+#[derive(Default, PartialEq, Debug)]
+pub struct About {
     pub marks: Vec<Mark>,
-    /// The song without its video, when nobody marked that and it has more than the song.
+    /// The song without its video.
     pub song: Option<Track>,
 }
 
@@ -59,8 +72,17 @@ pub struct Skips {
     yt: Arc<InnerTube>,
     file: PathBuf,
     search: Search,
-    known: Mutex<BTreeMap<String, About>>,
+    known: Mutex<All>,
+    /// Until when nobody is asked: YouTube for songs, and SponsorBlock.
+    refused: Mutex<Option<Instant>>,
     failed: Mutex<Option<Instant>>,
+}
+
+#[derive(Default)]
+struct All {
+    known: BTreeMap<String, Known>,
+    /// Not all of it is on the disk.
+    changed: bool,
 }
 
 /// Whether it is a video: those have a frame of it as their picture, and songs a cover.
@@ -68,57 +90,108 @@ fn is_video(t: &Track) -> bool {
     t.thumb.contains("ytimg.com/vi")
 }
 
+fn rests(failed: &Mutex<Option<Instant>>) -> bool {
+    failed.lock().unwrap().is_some_and(|until| Instant::now() < until)
+}
+
 impl Skips {
     pub fn open(yt: Arc<InnerTube>, file: PathBuf, search: Search) -> Skips {
-        Skips { yt, search, known: Mutex::new(read_json(&file)), file, failed: Mutex::default() }
+        let known = Mutex::new(All { known: read_json(&file), changed: false });
+        Skips { yt, search, known, file, refused: Mutex::default(), failed: Mutex::default() }
     }
 
-    /// What is known about a track. Asks for it when nothing is, or that is old.
+    /// The song without its video, when it is known whether there is one: `None` until somebody looked.
+    pub fn known_song(&self, t: &Track) -> Option<Option<Track>> {
+        if !is_video(t) {
+            return Some(None);
+        }
+        let all = self.known.lock().unwrap();
+        let k = all.known.get(&t.video_id)?;
+        let keeps = if k.song.is_some() { SONG_S } else { NO_SONG_S };
+        (unix_now().saturating_sub(k.looked) < keeps).then(|| k.song.clone())
+    }
+
+    /// The same, and looks for it when it is not known. It is not written down before `keep`.
+    pub fn song(&self, t: &Track) -> Result<Option<Track>> {
+        if let Some(song) = self.known_song(t) {
+            return Ok(song);
+        }
+        if rests(&self.refused) {
+            return Err(Error::Refused("the last search failed a moment ago".into()));
+        }
+        let (name, who) = (matching::bare(t), &t.artist);
+        let mut song = None;
+        // YouTube Music leaves the song out of some answers.
+        for q in [format!("{name} {who}"), format!("{who} {name}")] {
+            let all = (self.search)(&q).inspect_err(|e| {
+                let rest = if matches!(e, Error::Http(403 | 429)) { REFUSED } else { PAUSE };
+                *self.refused.lock().unwrap() = Some(Instant::now() + rest);
+            })?;
+            song = matching::song_of(t, &all);
+            if song.is_some() {
+                break;
+            }
+        }
+        self.note(&t.video_id, |k| (k.looked, k.song) = (unix_now(), song.clone()));
+        Ok(song)
+    }
+
+    /// What to play for a track. Asks for what is not known, or old.
     pub fn about(&self, t: &Track) -> About {
         if !is_video(t) {
             return About::default();
         }
-        let old = self.known.lock().unwrap().get(&t.video_id).cloned();
-        let fresh = old.as_ref().is_some_and(|a| unix_now().saturating_sub(a.asked) < FRESH_S);
-        if fresh || self.failed.lock().unwrap().is_some_and(|at| at.elapsed() < PAUSE) {
-            return old.unwrap_or_default();
+        let song = self.song(t).unwrap_or_else(|e| {
+            log::line(&format!("{}: song of the video not looked for: {e}", t.video_id));
+            None
+        });
+        let marks = if song.is_none() { self.known_marks(&t.video_id) } else { vec![] };
+        self.keep();
+        About { marks, song }
+    }
+
+    fn known_marks(&self, id: &str) -> Vec<Mark> {
+        let old = self.known.lock().unwrap().known.get(id).cloned().unwrap_or_default();
+        if unix_now().saturating_sub(old.asked) < FRESH_S || rests(&self.failed) {
+            return old.marks;
         }
-        match self.ask(t) {
-            Ok(about) => {
-                let mut known = self.known.lock().unwrap();
-                known.insert(t.video_id.clone(), about.clone());
-                while known.len() > MOST {
-                    let oldest = known.iter().min_by_key(|(_, a)| a.asked).map(|(id, _)| id.clone());
-                    oldest.and_then(|id| known.remove(&id));
-                }
-                if let Err(e) = write_json(&self.file, &*known) {
-                    log::line(&format!("non-music parts not kept: {e}"));
-                }
-                about
+        match self.marks(id) {
+            Ok(marks) => {
+                self.note(id, |k| (k.asked, k.marks) = (unix_now(), marks.clone()));
+                marks
             }
             Err(e) => {
-                log::line(&format!("{}: non-music parts not known: {e}", t.video_id));
-                *self.failed.lock().unwrap() = Some(Instant::now());
-                old.unwrap_or_default()
+                log::line(&format!("{id}: non-music parts not known: {e}"));
+                *self.failed.lock().unwrap() = Some(Instant::now() + PAUSE);
+                old.marks
             }
+        }
+    }
+
+    fn note(&self, id: &str, f: impl FnOnce(&mut Known)) {
+        let mut all = self.known.lock().unwrap();
+        f(all.known.entry(id.into()).or_default());
+        all.changed = true;
+        while all.known.len() > MOST {
+            let oldest = all.known.iter().min_by_key(|(_, k)| k.asked.max(k.looked)).map(|(id, _)| id.clone());
+            oldest.and_then(|id| all.known.remove(&id));
+        }
+    }
+
+    /// Writes down what is new.
+    pub fn keep(&self) {
+        let mut all = self.known.lock().unwrap();
+        if std::mem::take(&mut all.changed)
+            && let Err(e) = write_json(&self.file, &all.known)
+        {
+            log::line(&format!("non-music parts not kept: {e}"));
         }
     }
 
     /// The video that this song plays for.
     pub fn video_of(&self, song: &str) -> Option<String> {
-        let known = self.known.lock().unwrap();
-        known.iter().find(|(_, a)| a.song.as_ref().is_some_and(|s| s.video_id == song)).map(|(id, _)| id.clone())
-    }
-
-    fn ask(&self, t: &Track) -> Result<About> {
-        let marks = self.marks(&t.video_id)?;
-        let song = if marks.is_empty() {
-            let name = t.title.split(" - ").next().unwrap_or_default();
-            matching::song_of(t, &(self.search)(&format!("{name} {}", t.artist))?)
-        } else {
-            None
-        };
-        Ok(About { asked: unix_now(), marks, song })
+        let all = self.known.lock().unwrap();
+        all.known.iter().find(|(_, k)| k.song.as_ref().is_some_and(|s| s.video_id == song)).map(|(id, _)| id.clone())
     }
 
     /// SponsorBlock is told only how the id's hash begins, and answers for all videos whose hash begins so.
@@ -202,10 +275,21 @@ mod tests {
         }
     }
 
+    /// `lonely` are videos whose song is nowhere.
     fn open(base: &str, dir: &std::path::Path) -> Skips {
         let yt = InnerTube::new(Http::new(None).unwrap(), Origins::all(base));
         let song = Track { video_id: "sssssssssss".into(), duration_s: 150, thumb: "cover".into(), ..video("s") };
-        Skips::open(Arc::new(yt), dir.join("skips.json"), Box::new(move |_| Ok(vec![song.clone()])))
+        let search = move |q: &str| {
+            if q.contains("fails") {
+                Err(Error::Http(if q.contains("too much") { 403 } else { 503 }))
+            } else {
+                Ok(vec![song.clone()])
+            }
+        };
+        Skips::open(Arc::new(yt), dir.join("skips.json"), Box::new(search))
+    }
+    fn lonely(id: &str) -> Track {
+        Track { title: "Only here".into(), ..video(id) }
     }
 
     #[test]
@@ -219,29 +303,40 @@ mod tests {
         });
         let d = tempfile::tempdir().unwrap();
         let skips = open(&s.base, d.path());
-        let about = skips.about(&video("aaaaaaaaaaa"));
-        assert_eq!((about.marks, about.song), (vec![(0.0, 12.5, 200.0)], None));
+        assert_eq!(skips.about(&lonely("aaaaaaaaaaa")), About { marks: vec![(0.0, 12.5, 200.0)], song: None });
         let hash = sha256(b"aaaaaaaaaaa").unwrap();
         assert_eq!(s.count(&format!("/api/skipSegments/{}?", &hash[..5])), 1);
         assert_eq!(s.count("aaaaaaaaaaa"), 0);
-        skips.about(&Track { thumb: "https://lh3.googleusercontent.com/x".into(), ..video("ddddddddddd") });
+        skips.about(&Track { thumb: "https://lh3.googleusercontent.com/x".into(), ..lonely("ddddddddddd") });
         assert_eq!(s.count("/api/skipSegments"), 1, "a song has none, so nobody is asked");
         // From the disk, and without a network.
         let skips = open("http://127.0.0.1:9", d.path());
-        assert_eq!(skips.about(&video("aaaaaaaaaaa")).marks.len(), 1);
-        assert_eq!(skips.about(&video("ccccccccccc")), About::default());
-        assert!(!skips.known.lock().unwrap().contains_key("ccccccccccc"), "it is asked for again");
+        assert_eq!(skips.about(&lonely("aaaaaaaaaaa")).marks.len(), 1);
+        assert_eq!(skips.about(&lonely("ccccccccccc")), About::default());
+        assert_eq!(skips.known.lock().unwrap().known["ccccccccccc"].asked, 0, "it is asked for again");
     }
 
     #[test]
-    fn for_a_video_that_nobody_marked_there_is_the_song() {
+    fn a_song_takes_the_place_of_its_video() {
         let s = TestServer::start(|_| Resp::new(404, "Not Found"));
         let d = tempfile::tempdir().unwrap();
         let skips = open(&s.base, d.path());
-        assert_eq!(skips.about(&video("aaaaaaaaaaa")).song.unwrap().video_id, "sssssssssss");
+        let id = |t: Option<Track>| t.map(|t| t.video_id);
+        assert_eq!(skips.known_song(&video("aaaaaaaaaaa")), None, "nobody looked");
+        assert_eq!(id(skips.about(&video("aaaaaaaaaaa")).song).unwrap(), "sssssssssss");
+        assert_eq!(id(skips.known_song(&video("aaaaaaaaaaa")).unwrap()).unwrap(), "sssssssssss");
         assert_eq!(skips.video_of("sssssssssss").unwrap(), "aaaaaaaaaaa");
-        assert_eq!(skips.about(&Track { duration_s: 151, ..video("bbbbbbbbbbb") }).song, None);
-        skips.about(&video("aaaaaaaaaaa"));
-        assert_eq!(s.count("/api/skipSegments"), 2);
+        assert_eq!(s.count("/api/skipSegments"), 0, "nothing has to be left out");
+        assert_eq!(skips.song(&lonely("bbbbbbbbbbb")).unwrap(), None);
+        assert_eq!(skips.known_song(&lonely("bbbbbbbbbbb")), Some(None));
+        assert!(skips.song(&Track { title: "It fails".into(), ..video("ccccccccccc") }).is_err());
+        assert!(skips.song(&video("ddddddddddd")).is_err(), "nobody is asked for a while");
+        let rests = |s: &Skips| s.refused.lock().unwrap().unwrap() - Instant::now();
+        assert!(rests(&skips) <= PAUSE);
+        *skips.refused.lock().unwrap() = None;
+        assert!(skips.song(&Track { title: "It fails, too much".into(), ..video("ccccccccccc") }).is_err());
+        assert!(rests(&skips) > PAUSE, "a refusal is taken seriously");
+        skips.keep();
+        assert!(open(&s.base, d.path()).known_song(&lonely("bbbbbbbbbbb")).is_some(), "from the disk");
     }
 }

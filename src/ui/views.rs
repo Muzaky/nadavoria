@@ -1,6 +1,6 @@
 //! What the window shows, without the window: pages, the way back, and where each row lies.
 
-use std::{ops::Range, path::Path, time::Instant};
+use std::{collections::HashSet, ops::Range, path::Path, time::Instant};
 
 use crate::{
     Have, Offer,
@@ -78,6 +78,10 @@ impl Strip {
         Some((self.items.iter().filter_map(track).collect(), self.items[..index].iter().filter_map(track).count()))
     }
 
+    pub fn tracks_in(&self) -> impl Iterator<Item = &Track> {
+        self.items.iter().filter_map(|i| if let Item::Track(t) = i { Some(t) } else { None })
+    }
+
     /// Slides as far as there are covers to fill the line.
     pub fn slide(&mut self, to: usize, columns: usize) {
         self.first = to.min(self.items.len().saturating_sub(columns));
@@ -139,6 +143,49 @@ impl Block {
             Items::Cards(_) | Items::Strip(_) => &[],
         }
     }
+}
+
+/// Puts songs in place of their videos, and none beside itself; `true` when something changed.
+pub fn put_songs(blocks: &mut [Block], song: &dyn Fn(&Track) -> Option<Track>) -> bool {
+    /// What comes for each, `None` for one that goes.
+    fn plan(all: &[&Track], song: &dyn Fn(&Track) -> Option<Track>) -> Option<Vec<Option<Track>>> {
+        let songs: Vec<Option<Track>> = all.iter().map(|t| song(t)).collect();
+        if songs.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut there: HashSet<String> =
+            all.iter().zip(&songs).filter(|(_, s)| s.is_none()).map(|(t, _)| t.video_id.clone()).collect();
+        let each = all.iter().zip(songs).map(|(t, s)| match s {
+            None => Some((*t).clone()),
+            Some(s) => there.insert(s.video_id.clone()).then_some(s),
+        });
+        Some(each.collect())
+    }
+    let mut changed = false;
+    for b in blocks {
+        match &mut b.items {
+            Items::Tracks(all) => {
+                if let Some(new) = plan(&all.iter().collect::<Vec<_>>(), song) {
+                    *all = new.into_iter().flatten().collect();
+                    changed = true;
+                }
+            }
+            Items::Strip(s) => {
+                if let Some(new) = plan(&s.tracks_in().collect::<Vec<_>>(), song) {
+                    let mut new = new.into_iter();
+                    let put = |i: Item| match i {
+                        Item::Track(_) => new.next().flatten().map(Item::Track),
+                        card => Some(card),
+                    };
+                    s.items = std::mem::take(&mut s.items).into_iter().filter_map(put).collect();
+                    s.first = s.first.min(s.items.len().saturating_sub(1));
+                    changed = true;
+                }
+            }
+            Items::Cards(_) => {}
+        }
+    }
+    changed
 }
 
 pub fn blocks(shelves: Vec<Shelf>) -> Vec<Block> {
@@ -705,6 +752,27 @@ mod tests {
         ] {
             assert_eq!(Place::side(from, to, back), side, "{from:?} to {to:?}");
         }
+    }
+
+    #[test]
+    fn songs_take_the_place_of_their_videos() {
+        let t = |id: &str| Track { video_id: id.into(), ..Track::default() };
+        // `v1` and `v2` are videos of `s1`, `v3` of `s3`.
+        let song = |v: &Track| match &*v.video_id {
+            "v1" | "v2" => Some(t("s1")),
+            "v3" => Some(t("s3")),
+            _ => None,
+        };
+        let list = |ids: &str| ids.split(' ').map(t).collect::<Vec<_>>();
+        let b = |items| Block { title: String::new(), items, more: None };
+        let strip =
+            |ids| Strip { items: list(ids).into_iter().map(Item::Track).collect(), first: 3, ..Strip::default() };
+        let mut all = [b(Items::Tracks(list("a v1 v2 v3"))), b(Items::Strip(strip("v1 a v3 s1"))), cards(1)];
+        assert!(put_songs(&mut all, &song));
+        assert_eq!(all[0].tracks(), list("a s1 s3"));
+        let Items::Strip(s) = &all[1].items else { panic!() };
+        assert_eq!((s.tracks_in().cloned().collect::<Vec<_>>(), s.first), (list("a s3 s1"), 2));
+        assert!(!put_songs(&mut all, &song), "once is enough");
     }
 
     #[test]

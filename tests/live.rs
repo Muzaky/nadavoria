@@ -293,7 +293,8 @@ fn finds_what_is_not_music() {
         thumb: format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"),
         ..Track::default()
     };
-    assert!(!skips.about(&video("Nskf70DMR60", "Sesi Potret", "eńau")).marks.is_empty());
-    let about = skips.about(&video("y_foL31LnYo", "Menari-nari", "Raim Laode"));
-    assert!(!about.marks.is_empty() || about.song.is_some_and(|s| s.duration_s < 300));
+    let song = skips.song(&video("y_foL31LnYo", "Menari-nari", "Raim Laode")).unwrap();
+    assert!(song.is_some_and(|s| s.duration_s < 300));
+    // Under another name it has no song, so its marks are asked for.
+    assert!(!skips.about(&video("Nskf70DMR60", "No song has this name", "eńau")).marks.is_empty());
 }

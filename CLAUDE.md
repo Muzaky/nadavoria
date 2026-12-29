@@ -23,7 +23,7 @@ src/                      the app; one module per concern, listed in the plan's 
 ui/*.slint                the interface; its look is in DESIGN.md
 src/lyrics.rs             who is asked for lyrics, and in which order; lyrics/ttml.rs reads them
 src/ui/mine.rs            likes and playlist changes as the window shows them; src/account.rs sends them
-src/skips.rs              what of a music video is not music: SponsorBlock's marks, or else the song without its video
+src/skips.rs              the song for a music video, or else SponsorBlock's marks of what is not music; ui/videos.rs shows it
 src/romaji.rs             Japanese lyrics in Latin letters; its dictionary is fetched at the first use
 src/blend.rs              where one song goes over into the next, on the beat where both have a clear one; the player
                           asks for it, the engine does it

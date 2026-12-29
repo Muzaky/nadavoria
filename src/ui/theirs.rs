@@ -46,7 +46,7 @@ impl Ui {
     }
 
     /// Home and Library are of another choice or account, and are asked for again when they open.
-    fn outdated(&self) {
+    pub(super) fn outdated(&self) {
         let mut views = self.views.borrow_mut();
         for place in [Place::Home, Place::Library] {
             if let Some(v) = views.find(&place) {
