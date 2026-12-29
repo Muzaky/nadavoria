@@ -8,8 +8,10 @@ import { Art, Choose, Drag, Edge, Pill, Round, RowView } from "rows.slint";
 
 component SearchBar inherits VerticalLayout {
     public function take-focus() { input.focus(); }
+    // Asks for the focus to go where it can stay: with nobody holding it, Android's back closes the app.
+    callback rested();
     // Puts the keyboard away.
-    public function rest() { input.clear-focus(); }
+    public function rest() { if (input.has-focus) { root.rested(); } }
     property <bool> typing;
     spacing: 4px;
     // Asks once the typing pauses.
@@ -30,7 +32,7 @@ component SearchBar inherits VerticalLayout {
     // An empty search is for typing into.
     property <bool> shown: Page.nav == Nav.search;
     changed shown => {
-        if (!self.shown) { input.clear-focus(); }
+        if (!self.shown) { root.rest(); }
         else if (Page.query == "") { input.focus(); }
     }
     init => {
@@ -68,7 +70,7 @@ component SearchBar inherits VerticalLayout {
                     pause.restart();
                 }
                 accepted => {
-                    self.clear-focus();
+                    root.rest();
                     root.typing = false;
                     Backend.search(self.text);
                 }
@@ -111,7 +113,7 @@ component SearchBar inherits VerticalLayout {
                 text: name;
                 on: Page.filter == i;
                 clicked => {
-                    input.clear-focus();
+                    root.rest();
                     Backend.filter(i);
                 }
             }
@@ -264,6 +266,7 @@ export component PagesView inherits Rectangle {
     in property <length> head;
     in property <length> foot;
     public function focus-search() { bar.take-focus(); }
+    callback rested();
 
     property <bool> listed: Page.nav != Nav.settings && Page.nav != Nav.now-playing;
     property <bool> barred: Page.nav == Nav.page || Page.nav == Nav.section || Page.nav == Nav.queue;
@@ -490,5 +493,6 @@ export component PagesView inherits Rectangle {
         width: root.width;
         height: self.preferred-height;
         visible: Page.nav == Nav.search;
+        rested => { root.rested(); }
     }
 }
