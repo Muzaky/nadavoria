@@ -800,6 +800,10 @@ impl Ui {
             ui.change(|s| s.endless = on);
             ui.app.player.snapshot().last.then(|| ui.show_player());
         });
+        on!(on_set_blend, |ui, on| {
+            ui.change(|s| s.blend = on);
+            ui.app.player.set_blend(on);
+        });
         on!(on_set_look_for_updates, |ui, on| {
             ui.change(|s| s.look_for_updates = on);
             if on {
@@ -2001,6 +2005,7 @@ impl Ui {
         p.set_data_saver(s.quality == Quality::DataSaver);
         p.set_close_to_tray(s.close_to_tray);
         p.set_endless(s.endless);
+        p.set_blend(s.blend);
         p.set_shows(s.shows as i32);
         p.set_discord(s.discord);
         p.set_discord_names_app(s.discord_names_app);

@@ -384,6 +384,12 @@ export component SettingsView inherits Flickable {
                 clicked => { Backend.set-endless(!Prefs.endless); }
             }
             Toggle {
+                text: "Blend songs";
+                note: "Each song flows into the next, on the beat when their tempos match. An album plays as it was made.";
+                on: Prefs.blend;
+                clicked => { Backend.set-blend(!Prefs.blend); }
+            }
+            Toggle {
                 text: "Download on Wi-Fi only";
                 note: "On mobile data, downloads wait.";
                 on: Phone.wifi-only;

@@ -447,6 +447,12 @@ export component SettingsView inherits Scroll {
                 clicked => { Backend.set-endless(!Prefs.endless); }
             }
             Switch {
+                text: "Blend songs";
+                note: "Each song flows into the next, on the beat when their tempos match. An album plays as it was made.";
+                on: Prefs.blend;
+                clicked => { Backend.set-blend(!Prefs.blend); }
+            }
+            Switch {
                 text: "Keep playing when the window is closed";
                 note: "Nadavoria stays beside the clock; quit it there with a right click.";
                 on: Prefs.close-to-tray;

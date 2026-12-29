@@ -24,6 +24,9 @@ ui/*.slint                the interface; its look is in DESIGN.md
 src/lyrics.rs             who is asked for lyrics, and in which order; lyrics/ttml.rs reads them
 src/ui/mine.rs            likes and playlist changes as the window shows them; src/account.rs sends them
 src/romaji.rs             Japanese lyrics in Latin letters; its dictionary is fetched at the first use
+src/blend.rs              where one song goes over into the next, on the beat where both have a clear one; the player
+                          asks for it, the engine does it
+src/rate.rs               a song at another sample rate or speed, so that the sound output stays open
 src/discord.rs            what plays, on the user's Discord profile, through Discord's named pipe; off by default
 src/browser.rs            the WebView2 window that the sign-ins share
 src/spotify.rs            Spotify: signing in keeps the sp_dc cookie sealed (DPAPI) in spotify/session.dpapi;

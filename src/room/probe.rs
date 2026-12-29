@@ -4,6 +4,7 @@
 //! `--room join <pipe> <code> [volume] [left|right] [seconds]`
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc, OnceLock,
@@ -17,6 +18,7 @@ use super::{
     link::{Heard, Link, Say},
 };
 use crate::{
+    blend::{self, Blend},
     cache::{Cache, TrackFile},
     engine::{Cmd, Engine, Event, Sound, card, now_us},
     error::{Error, Result},
@@ -89,6 +91,8 @@ struct Deck {
     songs: Vec<Arc<TrackFile>>,
     /// The number of a play is the song's place in the list, and how often something was loaded.
     loads: u64,
+    /// How a song comes in, where that is known.
+    blends: HashMap<usize, Blend>,
 }
 
 impl Deck {
@@ -97,7 +101,7 @@ impl Deck {
         let engine = Engine::spawn(card(side), Box::new(move |e| drop(tx.send(e))));
         engine.send(Cmd::Volume(volume));
         engine.send(Cmd::Tell(true));
-        Deck { engine, events, songs: vec![], loads: 0 }
+        Deck { engine, events, songs: vec![], loads: 0, blends: HashMap::new() }
     }
 
     fn fetch(&mut self, ids: &[String]) -> Result<()> {
@@ -134,6 +138,13 @@ impl Deck {
     fn follow(&self, song: usize) {
         let next = self.songs.get(song + 1).map(|t| (self.number(song + 1), t.clone()));
         self.engine.send(Cmd::Next(next));
+        self.go_over(song + 1);
+    }
+
+    fn go_over(&self, song: usize) {
+        if let Some(how) = self.blends.get(&song) {
+            self.engine.send(Cmd::Blend(self.number(song), *how));
+        }
     }
 
     /// The song of a number, when it is of the last load.
@@ -158,6 +169,17 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
     let mut link = Link::open(&Http::new(None)?, url)?;
     tell(&format!("code {}", link.code.as_deref().unwrap_or_default()));
     let mut plan = plan(words);
+    let (blends, worked_out) = channel();
+    let songs = deck.songs.clone();
+    std::thread::spawn(move || {
+        for (k, pair) in songs.windows(2).enumerate() {
+            if let Ok(Some(how)) = blend::between(&pair[0], &pair[1], &Arc::default())
+                && blends.send((k + 1, how)).is_err()
+            {
+                return;
+            }
+        }
+    });
     let begun = stamp();
     deck.play(0, 0.0);
     let mut told: Option<(usize, Place)> = None;
@@ -167,6 +189,9 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
             Some(Heard::Came(n)) => {
                 println!("{:8.2} came {n}", stamp());
                 link.say(n, &Say::Songs(ids.clone()))?;
+                for (song, how) in &deck.blends {
+                    link.say(n, &Say::Blend(*song, *how))?;
+                }
                 if let Some((song, place)) = told {
                     link.say(n, &Say::Now { song, place })?;
                 }
@@ -178,6 +203,12 @@ fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]
             Some(Heard::Said(n, Say::Off(ms))) => println!("{:8.2} friend {n} is off {ms:+.1} ms", stamp()),
             Some(Heard::Left(n)) => println!("{:8.2} left {n}", stamp()),
             _ => {}
+        }
+        for (song, how) in worked_out.try_iter() {
+            println!("{:8.2} song {song} comes in with {how:?}", stamp());
+            link.say(0, &Say::Blend(song, how))?;
+            deck.blends.insert(song, how);
+            deck.go_over(song);
         }
         for e in deck.events.try_iter() {
             match e {
@@ -250,6 +281,10 @@ fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64, t
                 println!("{:8.2} clock ahead {ahead} us, this way {way:.1} ms", stamp());
             }
             Some(Heard::Said(_, Say::Songs(ids))) => deck.fetch(&ids)?,
+            Some(Heard::Said(_, Say::Blend(song, how))) => {
+                deck.blends.insert(song, how);
+                deck.go_over(song);
+            }
             Some(Heard::Said(_, Say::Now { song, place })) => {
                 now = Some((song, place));
             }

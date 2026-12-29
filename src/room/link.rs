@@ -9,6 +9,7 @@ use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
 
 use super::{Micros, Place};
 use crate::{
+    blend::Blend,
     error::{Error, Result},
     net::{Http, Wire},
 };
@@ -28,6 +29,8 @@ pub enum Say {
         sent: Micros,
     },
     Songs(Vec<String>),
+    /// How this song comes in after the one before it.
+    Blend(usize, Blend),
     /// How far off a friend hears itself, in milliseconds; only `probe` says it.
     Off(f64),
     Now {

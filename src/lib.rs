@@ -1,5 +1,6 @@
 pub mod account;
 pub mod app;
+pub mod blend;
 #[cfg(windows)]
 pub mod browser;
 pub mod cache;

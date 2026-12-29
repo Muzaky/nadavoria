@@ -12,13 +12,14 @@ use std::{
 };
 
 use crate::{
+    blend::Blend,
     cache::TrackFile,
     decode::Decoder,
     error::{Error, Result},
     formats::Container,
     live::Live,
     log,
-    rate::Rate,
+    rate::{Ease, Rate},
 };
 
 /// Sound held ready, in milliseconds.
@@ -82,7 +83,7 @@ impl Sound {
         }
     }
 
-    fn open(&self, cancel: &Arc<AtomicBool>) -> Result<Decoder> {
+    pub fn open(&self, cancel: &Arc<AtomicBool>) -> Result<Decoder> {
         let cancel = cancel.clone();
         match self.clone() {
             Sound::File(f) => {
@@ -104,6 +105,8 @@ pub enum Cmd {
     },
     /// What follows the loaded track without a gap.
     Next(Next),
+    /// How the loaded track goes over into this one, which `Next` named before.
+    Blend(u64, Blend),
     Play,
     Pause,
     Seek(Duration),
@@ -264,6 +267,7 @@ impl Engine {
                 shared,
                 session: None,
                 next: None,
+                blend: None,
                 playing: false,
                 buffering: false,
                 tell: false,
@@ -290,8 +294,9 @@ impl Drop for Engine {
 #[derive(Default)]
 struct Line {
     next: Next,
-    /// Tracks the decoder went on to, with the frame each begins at.
-    follows: VecDeque<(u64, u64, Arc<TrackFile>)>,
+    blend: Option<(u64, Blend)>,
+    /// Tracks the decoder went on to, with the frame each begins at and its place then.
+    follows: VecDeque<(u64, f64, u64, Arc<TrackFile>)>,
     written: u64,
     /// All of the track is in the ring.
     done: bool,
@@ -301,8 +306,8 @@ struct Session {
     id: u64,
     generation: u64,
     track: Sound,
-    /// The time and frame that the position counts from.
-    base: Duration,
+    /// The time, in seconds, and frame that the position counts from.
+    base: f64,
     base_frame: u64,
     rate: u32,
     line: Arc<(Mutex<Line>, Condvar)>,
@@ -330,6 +335,7 @@ struct State {
     shared: Arc<Shared>,
     session: Option<Session>,
     next: Next,
+    blend: Option<(u64, Blend)>,
     playing: bool,
     buffering: bool,
     tell: bool,
@@ -364,17 +370,25 @@ impl State {
     fn command(&mut self, c: Cmd) {
         match c {
             Cmd::Load { generation, track, at, play } => {
-                self.next = None;
+                (self.next, self.blend) = (None, None);
                 self.playing = play;
                 self.start(generation, track, at, false);
             }
             Cmd::Next(next) => {
-                self.next = next.clone();
+                (self.next, self.blend) = (next.clone(), None);
                 if let Some(s) = &self.session {
-                    s.line.0.lock().unwrap().next = next;
+                    let mut l = s.line.0.lock().unwrap();
+                    (l.next, l.blend) = (next, None);
                     s.line.1.notify_all();
                 }
             }
+            Cmd::Blend(generation, how) if self.next.as_ref().is_some_and(|n| n.0 == generation) => {
+                self.blend = Some((generation, how));
+                if let Some(s) = &self.session {
+                    s.line.0.lock().unwrap().blend = self.blend;
+                }
+            }
+            Cmd::Blend(..) => {}
             Cmd::Play => {
                 self.playing = true;
                 if let Some(s) = &mut self.session {
@@ -426,7 +440,10 @@ impl State {
         self.shared = Arc::new(Shared { volume: volume.into(), ..Shared::default() });
         self.ids += 1;
         let now = Instant::now();
-        let line = Arc::new((Mutex::new(Line { next: self.next.clone(), ..Line::default() }), Condvar::new()));
+        let line = Arc::new((
+            Mutex::new(Line { next: self.next.clone(), blend: self.blend, ..Line::default() }),
+            Condvar::new(),
+        ));
         let cancel = Arc::new(AtomicBool::new(false));
         let work = Work {
             id: self.ids,
@@ -441,7 +458,7 @@ impl State {
             id: self.ids,
             generation,
             track,
-            base: at,
+            base: at.as_secs_f64(),
             base_frame: 0,
             rate: 48000,
             line,
@@ -461,7 +478,7 @@ impl State {
 
     fn ready(&mut self, id: u64, rate: u32, ring: rtrb::Consumer<f32>, at: Duration) {
         let Some(s) = self.session.as_mut().filter(|s| s.id == id) else { return };
-        (s.rate, s.ring, s.base) = (rate, Some(ring), at);
+        (s.rate, s.ring, s.base) = (rate, Some(ring), at.as_secs_f64());
         if !s.announced {
             s.announced = true;
             let duration = s.track.duration();
@@ -473,7 +490,7 @@ impl State {
     fn position(&self) -> Option<(u64, Duration)> {
         let s = self.session.as_ref()?;
         let frames = self.shared.played.load(Relaxed).saturating_sub(s.base_frame);
-        Some((s.generation, s.base + Duration::from_secs_f64(frames as f64 / s.rate as f64)))
+        Some((s.generation, Duration::from_secs_f64((s.base + frames as f64 / s.rate as f64).max(0.0))))
     }
 
     fn report(&mut self) {
@@ -494,7 +511,7 @@ impl State {
             }
             let when = now_us();
             let since = when - since;
-            let at = s.base.as_secs_f64() + since as f64 / 1e6 - s.base_frame as f64 / s.rate as f64;
+            let at = s.base + since as f64 / 1e6 - s.base_frame as f64 / s.rate as f64;
             (self.on)(Event::Heard { generation: s.generation, at, when });
         }
     }
@@ -530,12 +547,12 @@ impl State {
         let played = self.shared.played.load(Relaxed);
         let mut line = s.line.0.lock().unwrap();
         while line.follows.front().is_some_and(|f| f.0 <= played) {
-            let (frame, generation, track) = line.follows.pop_front().expect("just seen");
+            let (frame, base, generation, track) = line.follows.pop_front().expect("just seen");
             if self.next.as_ref().is_some_and(|n| n.0 == generation) {
                 self.next = None;
             }
             let duration = Duration::from_millis(track.duration_ms());
-            (s.generation, s.track, s.base, s.base_frame) = (generation, Sound::File(track), Duration::ZERO, frame);
+            (s.generation, s.track, s.base, s.base_frame) = (generation, Sound::File(track), base, frame);
             (self.on)(Event::Started { generation, duration });
         }
         let finished = line.done && played >= line.written;
@@ -563,6 +580,72 @@ impl State {
         } else if s.heard_at.elapsed() > PATIENCE {
             self.buffer(true);
         }
+    }
+}
+
+/// The number of a play, its song, and how that comes in.
+type Coming = (u64, Arc<TrackFile>, Blend);
+
+/// How long a song that came in at another speed takes to its own, in seconds.
+const EASE: f64 = 8.0;
+
+/// A song on its way into the ring, at the ring's rate.
+struct Voice {
+    decoder: Decoder,
+    turn: Option<Rate>,
+    raw: Vec<f32>,
+    ready: Vec<f32>,
+    /// So much of `ready` was taken.
+    used: usize,
+    over: bool,
+}
+
+impl Voice {
+    fn new(decoder: Decoder, turn: Option<Rate>) -> Voice {
+        Voice { decoder, turn, raw: vec![], ready: vec![], used: 0, over: false }
+    }
+
+    fn left(&self) -> &[f32] {
+        &self.ready[self.used..]
+    }
+
+    /// Sees to it that something is left; `false` at the end.
+    fn more(&mut self) -> Result<bool> {
+        while self.left().is_empty() {
+            if self.over {
+                return Ok(false);
+            }
+            self.used = 0;
+            match &mut self.turn {
+                None => self.over = !self.decoder.next(&mut self.ready)?,
+                Some(t) => {
+                    self.ready.clear();
+                    self.over = !self.decoder.next(&mut self.raw)?;
+                    if self.over { t.end(&mut self.ready) } else { t.turn(&self.raw, &mut self.ready) }
+                }
+            }
+            if self.over && self.turn.is_none() {
+                self.ready.clear();
+            }
+        }
+        Ok(true)
+    }
+
+    /// Puts the next `frames` into `to`, silence after the end.
+    fn take(&mut self, frames: usize, to: &mut Vec<f32>) -> Result<()> {
+        to.clear();
+        let mut done = Ok(true);
+        while to.len() < frames * 2 {
+            done = self.more();
+            if !matches!(done, Ok(true)) {
+                break;
+            }
+            let n = self.left().len().min(frames * 2 - to.len());
+            to.extend_from_slice(&self.ready[self.used..self.used + n]);
+            self.used += n;
+        }
+        to.resize(frames * 2, 0.0);
+        done.map(drop)
     }
 }
 
@@ -596,31 +679,102 @@ impl Work {
         let rate = decoder.rate();
         let (mut ring, consumer) = rtrb::RingBuffer::new(rate as usize * RING_MS / 1000 * 2);
         let _ = self.to.send(Msg::Ready(self.id, rate, consumer, at));
-        let (mut buf, mut turned) = (vec![], vec![]);
-        // For a song that follows one of another rate.
-        let mut turn: Option<Rate> = None;
+        let mut voice = Voice::new(decoder, None);
+        // Where in the song the frame `first` is.
+        let (mut base, mut first) = (at.as_secs_f64(), 0);
         loop {
-            loop {
-                let more = decoder.next(&mut buf)?;
-                if let Some(t) = &mut turn {
-                    turned.clear();
-                    if more { t.turn(&buf, &mut turned) } else { t.end(&mut turned) }
-                }
-                let sound = if turn.is_some() { &turned } else { &buf };
-                if more || turn.is_some() {
-                    self.push(&mut ring, sound)?;
-                    self.line.0.lock().unwrap().written += sound.len() as u64 / 2;
-                }
-                if !more {
-                    break;
+            while voice.more()? {
+                match self.meets(base, first, rate, voice.left().len() as u64 / 2) {
+                    Some((frames, next)) => {
+                        let until = voice.used + frames as usize * 2;
+                        self.put(&mut ring, &voice.ready[voice.used..until])?;
+                        voice.used = until;
+                        (base, first) = self.blend(&mut ring, &mut voice, next, rate)?;
+                    }
+                    None => {
+                        self.put(&mut ring, voice.left())?;
+                        voice.used = voice.ready.len();
+                    }
                 }
             }
             if let Some(why) = self.track.failure() {
                 return Err(Error::Refused(why));
             }
-            decoder = self.follow()?;
-            turn = (decoder.rate() != rate).then(|| Rate::new(decoder.rate(), rate));
+            let decoder = self.follow()?;
+            let turn = (decoder.rate() != rate).then(|| Rate::new(decoder.rate(), rate));
+            voice = Voice::new(decoder, turn);
+            (base, first) = (0.0, self.line.0.lock().unwrap().written);
         }
+    }
+
+    /// Whether the next song comes in within the coming `frames`: after how many, and how.
+    fn meets(&self, base: f64, first: u64, rate: u32, frames: u64) -> Option<(u64, Coming)> {
+        let mut l = self.line.0.lock().unwrap();
+        let (generation, how) = l.blend?;
+        let after = ((how.out - base) * rate as f64).round() as i64 - (l.written - first) as i64;
+        if after >= frames as i64 {
+            return None;
+        }
+        // Now, or too late.
+        l.blend = None;
+        let (_, track) = l.next.clone().filter(|n| n.0 == generation && after >= 0)?;
+        Some((after as u64, (generation, track, how)))
+    }
+
+    /// Lets `voice` go over into the next song, and says where that one is at which frame. If it cannot be
+    /// opened, `voice` goes on to its end.
+    fn blend(
+        &mut self,
+        ring: &mut rtrb::Producer<f32>,
+        voice: &mut Voice,
+        next: Coming,
+        rate: u32,
+    ) -> Result<(f64, u64)> {
+        let (generation, file, how) = next;
+        let track = Sound::File(file.clone());
+        let opened = track.open(&self.cancel).and_then(|mut d| {
+            let at = if how.into > 0.0 { d.seek(Duration::from_secs_f64(how.into))? } else { Duration::ZERO };
+            Ok((d, at.as_secs_f64()))
+        });
+        let frames = (how.long * rate as f64) as usize;
+        let frame = {
+            let mut l = self.line.0.lock().unwrap();
+            let Ok((_, at)) = &opened else { return Ok((how.out, l.written)) };
+            l.next = None;
+            // As if it had always been at its own speed: that is where it is once it has come back to it.
+            let base = at + (how.speed - 1.0) * (how.long + EASE / 2.0);
+            let frame = l.written;
+            l.follows.push_back((frame, base, generation, file));
+            (base, frame)
+        };
+        let (d, _) = opened?;
+        (self.generation, self.track) = (generation, track);
+        let ease = Ease { speed: how.speed, hold: how.long * rate as f64, over: EASE * rate as f64 };
+        let turn = (d.rate() != rate || how.speed != 1.0).then(|| Rate::easing(d.rate(), rate, ease));
+        let mut new = Voice::new(d, turn);
+        let (mut out, mut into) = (vec![], vec![]);
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(1024);
+            // One that is over, or breaks off, is silent for the rest.
+            let _ = voice.take(n, &mut out);
+            new.take(n, &mut into)?;
+            for (i, (a, b)) in out.iter_mut().zip(&into).enumerate() {
+                let turn = (done + i / 2) as f32 / frames as f32 * std::f32::consts::FRAC_PI_2;
+                *a = *a * turn.cos() + b * turn.sin();
+            }
+            self.put(ring, &out)?;
+            done += n;
+        }
+        *voice = new;
+        Ok(frame)
+    }
+
+    /// Hands on sound, and counts it.
+    fn put(&self, ring: &mut rtrb::Producer<f32>, sound: &[f32]) -> Result<()> {
+        self.push(ring, sound)?;
+        self.line.0.lock().unwrap().written += sound.len() as u64 / 2;
+        Ok(())
     }
 
     fn push(&self, ring: &mut rtrb::Producer<f32>, mut data: &[f32]) -> Result<()> {
@@ -666,7 +820,7 @@ impl Work {
                 l.done = false;
                 let frame = l.written;
                 if let Sound::File(f) = &track {
-                    l.follows.push_back((frame, generation, f.clone()));
+                    l.follows.push_back((frame, 0.0, generation, f.clone()));
                 }
                 (self.generation, self.track) = (generation, track);
                 return Ok(d);
@@ -1018,6 +1172,48 @@ mod tests {
         r.e.send(Cmd::Next(None));
         wait_for("the end", || r.ended() == 1);
         assert!(!r.started(2));
+    }
+
+    #[test]
+    fn two_songs_blend() {
+        let r = rig();
+        let t = tone("webm");
+        r.load(1, &t, 0.0, true);
+        r.e.send(Cmd::Next(Some((2, t.clone()))));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, speed: 1.02 }));
+        // Not about the next one.
+        r.e.send(Cmd::Blend(3, Blend { out: 3.0, into: 0.0, long: 2.0, speed: 1.0 }));
+        wait_for("the second", || r.started(2));
+        let heard = r.heard() / 48000.0;
+        assert!((7.9..9.5).contains(&heard), "it came in at {heard}");
+        r.e.send(Cmd::Next(None));
+        wait_for("the end", || r.ended() == 1);
+        // 8 s of the first and 11 s of the second, which was 2 % faster for 2 s and on its way back for as long as that takes.
+        near(r.heard() / 48000.0, 19.0 - 0.02 * (2.0 + EASE / 2.0), 0.03);
+        let log = r.log.lock().unwrap();
+        let last = log.iter().rev().find_map(|e| match e {
+            Event::Position { generation: 2, at } => Some(at.as_secs_f64()),
+            _ => None,
+        });
+        near(last.unwrap(), 12.0, 0.03);
+        // Never a hole, and never louder than both together.
+        let sound = r.card.heard.lock().unwrap();
+        let peak = |c: &[f32]| c.iter().fold(0f32, |m, s| m.max(s.abs()));
+        let usual = peak(&sound[48000 * 4..48000 * 8]);
+        for c in sound[48000 * 2..48000 * 36].chunks(960) {
+            assert!(peak(c) > 0.0 && peak(c) < usual * 1.5, "{}", peak(c));
+        }
+    }
+
+    #[test]
+    fn a_blend_that_comes_too_late_is_left_out() {
+        let r = rig();
+        let t = tone("webm");
+        r.load(1, &t, 9.0, true);
+        r.e.send(Cmd::Next(Some((2, t.clone()))));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, speed: 1.0 }));
+        wait_for("the end", || r.ended() == 1);
+        near(r.heard() / 48000.0, 15.0, 0.1);
     }
 
     #[test]

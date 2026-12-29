@@ -3,12 +3,16 @@
 
 use std::{
     collections::HashSet,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     time::{Duration, Instant},
 };
 
 use crate::{
     account::Account,
+    blend,
     cache::Cache,
     engine::{Cmd, Engine, Event, OutputFactory, Sound},
     error::{Error, Result},
@@ -80,6 +84,18 @@ struct Upcoming {
     id: String,
     resolving: bool,
     fetching: bool,
+    /// Ends the work on it.
+    off: Off,
+}
+
+/// Set when it is dropped.
+#[derive(Default)]
+struct Off(Arc<AtomicBool>);
+
+impl Drop for Off {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+    }
 }
 
 struct Inner {
@@ -112,6 +128,7 @@ struct Inner {
     numbers: u64,
     generation: u64,
     upcoming: Option<Upcoming>,
+    blend: bool,
     failures: u32,
     /// Seconds of the current play that were heard, seeks left out.
     heard: f64,
@@ -139,6 +156,16 @@ type Here = Box<dyn Fn(&Track) -> bool + Send>;
 fn prepare(heard: f64, left: f64) -> (bool, bool) {
     let resolve = heard >= 1.0;
     (resolve, heard >= 10.0 || resolve && left < 10.0)
+}
+
+/// Whether a song may go over into the next: not into itself, and not within an album, whose songs may be made to
+/// follow each other.
+fn blends(a: &Track, b: &Track, shuffled: bool) -> bool {
+    let album = match (&a.album_id, &b.album_id) {
+        (Some(a), Some(b)) => a == b,
+        _ => !a.album.is_empty() && a.album == b.album,
+    };
+    a.video_id != b.video_id && (shuffled || !album)
 }
 
 /// Seconds after which YouTube Music counts a play.
@@ -196,6 +223,7 @@ impl Player {
                 numbers: 0,
                 generation: 0,
                 upcoming: None,
+                blend: false,
                 failures: 0,
                 heard: 0.0,
                 reported: false,
@@ -222,6 +250,17 @@ impl Player {
     /// `None` once there is one again.
     pub fn set_offline(&self, here: Option<Here>) {
         self.lock().here = here;
+    }
+
+    /// Whether songs go over into each other, from the next one on.
+    pub fn set_blend(&self, on: bool) {
+        let mut i = self.lock();
+        if i.blend != on {
+            // It is prepared anew.
+            i.blend = on;
+            i.upcoming = None;
+            self.engine.send(Cmd::Next(None));
+        }
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -662,17 +701,30 @@ impl Player {
         let (resolve, fetch) = prepare(i.heard, left);
         if i.upcoming.is_none() {
             let generation = Self::number(i);
-            i.upcoming = Some(Upcoming { generation, id: next.video_id.clone(), resolving: false, fetching: false });
+            let id = next.video_id.clone();
+            i.upcoming = Some(Upcoming { generation, id, resolving: false, fetching: false, off: Off::default() });
         }
+        let before = i.queue.current().filter(|c| i.blend && blends(c, &next, i.queue.shuffle)).cloned();
         let (Some(u), Some(me)) = (&mut i.upcoming, self.me.upgrade()) else { return };
-        let generation = u.generation;
+        let (generation, off) = (u.generation, u.off.0.clone());
         if fetch && !u.fetching {
             u.fetching = true;
             worker("next", move || match me.found(&next).and_then(|t| me.cache.track(&t, &me.resolver)) {
                 Ok(file) => {
+                    let waits = |i: &Inner| i.upcoming.as_ref().is_some_and(|u| u.generation == generation);
                     let i = me.lock();
-                    if i.upcoming.as_ref().is_some_and(|u| u.generation == generation) {
-                        me.engine.send(Cmd::Next(Some((generation, file))));
+                    if waits(&i) {
+                        me.engine.send(Cmd::Next(Some((generation, file.clone()))));
+                    }
+                    drop(i);
+                    let Some(before) = before else { return };
+                    // Without one, the songs follow each other without a gap.
+                    let how = me.cache.track(&before, &me.resolver).and_then(|b| blend::between(&b, &file, &off));
+                    let i = me.lock();
+                    if let Ok(Some(how)) = how
+                        && waits(&i)
+                    {
+                        me.engine.send(Cmd::Blend(generation, how));
                     }
                 }
                 // It is tried again, and reported, when its turn comes.
@@ -958,6 +1010,24 @@ mod tests {
         r.p.play_all("xb".chars().map(theirs).collect(), 0);
         wait_for("the second", || r.playing(B));
         assert_eq!(r.p.snapshot().message, "Skipped “title x”: not there");
+    }
+
+    #[test]
+    fn an_album_in_its_order_is_not_blended() {
+        let t = |id: &str, album: &str, album_id: Option<&str>| Track {
+            video_id: id.into(),
+            album: album.into(),
+            album_id: album_id.map(Into::into),
+            ..Track::default()
+        };
+        let a = t("a", "One", Some("1"));
+        assert!(blends(&a, &t("b", "Two", Some("2")), false));
+        assert!(!blends(&a, &t("b", "One", Some("1")), false));
+        assert!(blends(&a, &t("b", "One", Some("1")), true));
+        assert!(!blends(&a, &t("b", "One", None), false));
+        assert!(blends(&t("a", "", None), &t("b", "", None), false));
+        // On repeat.
+        assert!(!blends(&a, &a, true));
     }
 
     #[test]
