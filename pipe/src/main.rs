@@ -268,11 +268,12 @@ fn heed(all: &Shared, seat: &Seat, what: &str) -> bool {
         }
         return false;
     }
-    if let Some(n) = what["out"].as_u64().and_then(|n| u16::try_from(n).ok())
-        && room.friends.remove(&n).is_some()
-    {
+    if let Some(n) = what["out"].as_u64().and_then(|n| u16::try_from(n).ok()) {
         let old = std::mem::replace(&mut room.code, fresh.clone());
-        room.tell_host(json!({ "left": n }));
+        // Whoever heard it first may be gone already, and still knows the code.
+        if room.friends.remove(&n).is_some() {
+            room.tell_host(json!({ "left": n }));
+        }
         room.tell_host(json!({ "code": fresh }));
         all.codes.remove(&old);
         all.codes.insert(fresh, seat.room);
@@ -576,6 +577,21 @@ mod tests {
             }
             assert_eq!(bytes(&mut a).await, b"over", "round {round}");
         }
+    }
+
+    #[tokio::test]
+    async fn who_is_put_out_and_was_quicker_to_go_does_not_know_the_code_either() {
+        let (url, _) = pipe(LIMITS).await;
+        let (mut host, code) = open(&url).await;
+        let (a, _) = say(&url, json!({ "join": code })).await;
+        assert_eq!(word(&mut host).await, json!({ "came": 1 }));
+        drop(a);
+        assert_eq!(word(&mut host).await, json!({ "left": 1 }));
+        host.send(Message::text(json!({ "out": 1 }).to_string())).await.unwrap();
+        let other = word(&mut host).await["code"].as_str().unwrap().to_string();
+        assert_ne!(other, code);
+        assert_eq!(say(&url, json!({ "join": code })).await.1, json!({ "no": "code" }));
+        assert_eq!(say(&url, json!({ "join": other })).await.1, json!({ "in": 2 }));
     }
 
     #[tokio::test]
