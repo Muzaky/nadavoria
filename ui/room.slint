@@ -90,6 +90,138 @@ component YourName inherits VerticalLayout {
     }
 }
 
+// A code, a box for each letter. One text input beneath takes what is typed or pasted, a whole invite too.
+component CodeField inherits Rectangle {
+    in property <bool> compact;
+    property <string> code: Together.letters(input.text + input.preedit-text);
+    property <int> count: root.code.character-count;
+    property <bool> wrong: Together.phase != 2 && Together.trouble != "";
+    property <bool> whole: root.count == 6;
+    property <length> gap: 6px;
+    // Between the halves there is room for a dash.
+    property <length> middle: 22px;
+    property <length> side: (root.width - 4 * root.gap - root.middle) / 6;
+    property <length> shake;
+    property <bool> cut;
+    animate shake { duration: root.cut ? 0ms : Theme.flight; easing: ease-out-elastic; }
+    height: root.compact ? 54px : 60px;
+
+    function place(i: int) -> length { i * (root.side + root.gap) + (i > 2 ? root.middle - root.gap : 0px) }
+    // What was there gives way: a new code is never added to an old one.
+    public function paste() {
+        input.focus();
+        input.select-all();
+        input.paste();
+    }
+    init => {
+        input.text = Together.letters(Together.phase == 2 ? Together.code : "");
+        input.focus();
+    }
+    // With the last letter it looks by itself.
+    changed code => { Together.look(root.code); }
+    changed wrong => {
+        if (root.wrong && !Theme.still) {
+            root.cut = true;
+            root.shake = 10px;
+            root.cut = false;
+            root.shake = 0px;
+        }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        // Letters come and go at the end only, where the ring is.
+        capture-key-pressed(e) => {
+            if (e.modifiers.control && (e.text == "v" || e.text == "V")) { root.paste(); return accept; }
+            if (e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.Home || e.text == Key.End
+                || e.text == Key.UpArrow || e.text == Key.DownArrow || (e.modifiers.control && (e.text == "a" || e.text == "A"))) {
+                return accept;
+            }
+            reject
+        }
+        // What is typed here is no shortcut.
+        key-pressed(e) => {
+            if (e.text == Key.Tab || e.text == Key.Backtab || e.text == Key.Escape || e.modifiers.control) { return reject; }
+            accept
+        }
+        input := TextInput {
+            width: 100%;
+            height: 100%;
+            single-line: true;
+            color: transparent;
+            selection-background-color: transparent;
+            selection-foreground-color: transparent;
+            text-cursor-width: 0px;
+            input-method-hints: { capitalization: characters, auto-correct: false, auto-complete: false };
+            accessible-role: text-input;
+            accessible-label: "Code of the room";
+            accessible-placeholder-text: "K7P-2MX";
+            accepted => { Together.look(root.code); }
+            // Only the letters of the code stay, so that the backspace takes one of them.
+            edited => { if (self.text != Together.letters(self.text)) { self.text = Together.letters(self.text); } }
+        }
+    }
+    for i in 6: Rectangle {
+        property <string> letter: Together.letter(root.code, i);
+        // The one that was deleted stays while it fades.
+        property <string> last;
+        property <float> there: self.letter != "" ? 1 : 0;
+        animate there { duration: Theme.quick; easing: ease-out; }
+        init => { self.last = self.letter; }
+        changed letter => { if (self.letter != "") { self.last = self.letter; } }
+        x: root.place(i) + root.shake;
+        width: root.side;
+        height: root.height;
+        border-radius: min(14px, Theme.corner-radius);
+        border-width: 2px;
+        border-color: root.wrong ? Theme.error.with-alpha(0.7) : Together.phase == 2 ? Theme.accent.with-alpha(0.5) : Theme.accent.with-alpha(0);
+        animate border-color { duration: Theme.place; }
+        background: Theme.text.with-alpha(0.06 + 0.05 * self.there);
+        Text {
+            y: (1 - parent.there) * (Theme.still ? 0px : 10px);
+            width: 100%;
+            height: 100%;
+            text: parent.letter != "" ? parent.letter : parent.last;
+            opacity: parent.there;
+            color: Theme.text;
+            font-size: Theme.text-size * 1.5;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    Rectangle {
+        x: root.place(3) - root.middle / 2 - self.width / 2 + root.shake;
+        width: 8px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.dim;
+    }
+    // It glides to the box that is next.
+    Rectangle {
+        property <bool> on: input.has-focus && !root.whole;
+        x: root.place(min(root.count, 5)) + root.shake;
+        animate x { duration: root.cut || root.shake != 0px ? 0ms : Theme.travel; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        width: root.side;
+        height: root.height;
+        border-radius: min(14px, Theme.corner-radius);
+        border-width: 2px;
+        border-color: Theme.accent;
+        opacity: self.on ? 1 : 0;
+        animate opacity { duration: Theme.quick; }
+    }
+    TouchArea {
+        mouse-cursor: text;
+        // Anew, so that a phone's keyboard that was put away comes back.
+        clicked => {
+            input.clear-focus();
+            input.focus();
+        }
+    }
+}
+
 component Friend inherits Rectangle {
     in property <Listener> who;
     in property <bool> compact;
@@ -245,20 +377,7 @@ export component RoomContent inherits VerticalLayout {
     if root.page == 1: VerticalLayout {
         spacing: 14px;
         Said { text: "Type or paste the code from your friend’s invite."; }
-        Field {
-            height: root.compact ? 46px : 52px;
-            background: Theme.text.with-alpha(0.08);
-            label: "Code of the room";
-            placeholder: "K7P-2MX";
-            init => {
-                self.text = Together.phase == 2 ? Together.code : "";
-                self.take-focus();
-            }
-            // With the last letter it looks by itself.
-            property <string> now: self.whole;
-            changed now => { Together.look(self.now); }
-            accepted(t) => { Together.look(t); }
-        }
+        code := CodeField { compact: root.compact; }
         Said {
             text: Together.phase == 2 ? "Looking…" : Together.trouble;
             color: Together.phase == 2 ? Theme.dim : Theme.error;
@@ -276,7 +395,11 @@ export component RoomContent inherits VerticalLayout {
                 Backend.look-for-update();
             }
         }
-        Button { height: root.tall; text: "Back"; clicked => { root.back(); } }
+        HorizontalLayout {
+            spacing: 10px;
+            Button { height: root.tall; text: "Back"; clicked => { root.back(); } }
+            Button { height: root.tall; text: "Paste"; clicked => { code.paste(); } }
+        }
     }
 
     if root.page == 2: VerticalLayout {

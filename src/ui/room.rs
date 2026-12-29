@@ -36,6 +36,11 @@ pub(super) struct Shown {
     guest: Cell<bool>,
 }
 
+/// The letter for one box of the code; none is typed yet for the last ones.
+fn letter(code: &str, i: i32) -> &str {
+    usize::try_from(i).ok().and_then(|i| code.get(i..i + 1)).unwrap_or("")
+}
+
 impl Ui {
     pub(super) fn connect_room(self: &Rc<Self>) {
         let t = Together::get(&self.window);
@@ -57,6 +62,8 @@ impl Ui {
             ui.with_name(|_, _| ());
             ui.look_into(&say::code(&typed))
         });
+        t.on_letters(|typed| say::code(&typed).into());
+        t.on_letter(|code, i| letter(&code, i).into());
         on!(on_leave, |ui| ui.app.room.leave());
         on!(on_shut, |ui| {
             // Whoever only looked is gone again.
@@ -263,6 +270,15 @@ mod tests {
         assert_eq!(with(&room(1, &["Rafi", "Sinta"])), "With Rafi");
         assert_eq!(with(&room(0, &["Rafi", "Sinta", "Dewi"])), "With Sinta and Dewi");
         assert_eq!(with(&room(2, &["Rafi", "Sinta", "Dewi", "Budi"])), "With Rafi and 2 others");
+    }
+
+    #[test]
+    fn each_letter_of_a_code_has_its_box() {
+        let boxes =
+            |typed: &str| (0..7).map(|i| letter(&say::code(typed), i).to_string()).collect::<Vec<_>>().join("|");
+        assert_eq!(boxes("k7p-2"), "K|7|P|2|||");
+        assert_eq!(boxes(&invite("K7P2MX")), "K|7|P|2|M|X|");
+        assert_eq!((letter("K7", -1), letter("", 0)), ("", ""));
     }
 
     #[test]

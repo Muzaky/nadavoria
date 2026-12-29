@@ -292,6 +292,9 @@ export global Together {
     callback start();
     // Looks for a room as soon as the code is whole.
     callback look(string);
+    // The letters of a code in what was typed or pasted, and one of them.
+    pure callback letters(string) -> string;
+    pure callback letter(string, int) -> string;
     callback join();
     callback leave();
     // The panel was closed, or went back.
