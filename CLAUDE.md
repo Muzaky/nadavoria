@@ -31,6 +31,9 @@ src/spotify.rs            Spotify: signing in keeps the sp_dc cookie sealed (DPA
                           persisted GraphQL, no browser); spotify/parse.rs reads the answers; no webview runs after sign-in
 src/matching.rs           which song on YouTube Music is the one Spotify means; what it found is kept in matches.json
 src/ui/theirs.rs          Spotify in the window: the two homes in one, its library, its sign-in; marks.rs draws the marks
+src/room.rs, src/room/    "Listen with friends", step 0: the clock and the correction, the connection to the pipe, and
+                          `--room`, which measures two copies; the app itself does not use it yet
+pipe/                     the server that joins the apps of a room and passes bytes on; a crate of its own (`cd pipe`)
 src/signin.rs             the sign-in window (WebView2), run as `nadavoria --sign-in`
 src/update.rs             asks GitHub for a newer release and swaps the running exe, or on a phone hands the APK to
                           Android; releases need `nadavoria.exe` and `nadavoria.apk` as assets

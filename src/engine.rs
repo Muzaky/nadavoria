@@ -710,7 +710,7 @@ pub fn card(side: Option<usize>) -> OutputFactory {
                     let t = info.timestamp();
                     tap.fill(out, t.playback.duration_since(t.callback));
                     if let Some(side) = side {
-                        out.chunks_exact_mut(2).for_each(|f| {
+                        out.as_chunks_mut::<2>().0.iter_mut().for_each(|f| {
                             let both = (f[0] + f[1]) / 2.0;
                             (f[side], f[1 - side]) = (both, 0.0);
                         });

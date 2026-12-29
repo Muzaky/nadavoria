@@ -257,3 +257,22 @@ fn spotify_answers_without_a_browser() {
     // YouTube Music leaves others out of its answers each time.
     assert!(found.count() >= 6);
 }
+
+/// A room's connection waits for nothing again and again, and must still work after that under TLS.
+#[test]
+fn a_tls_wire_survives_waiting_for_nothing() {
+    use std::io::{ErrorKind, Read, Write};
+    if live().is_none() {
+        return;
+    }
+    let mut wire = Http::new(None).unwrap().wire("wss://www.youtube.com/").unwrap();
+    let mut some = [0; 1024];
+    wire.wait = std::time::Duration::from_millis(50);
+    for _ in 0..5 {
+        assert_eq!(wire.read(&mut some).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+    wire.wait = std::time::Duration::from_secs(10);
+    wire.write_all(b"GET /robots.txt HTTP/1.1\r\nHost: www.youtube.com\r\nConnection: close\r\n\r\n").unwrap();
+    let n = wire.read(&mut some).unwrap();
+    assert!(some[..n].starts_with(b"HTTP/1.1 "), "{n}");
+}
