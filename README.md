@@ -23,6 +23,7 @@ One 15 MB program with no background service and no open port.
 
 [Features](#features) ·
 [Install](#install) ·
+[Android](#android) ·
 [Themes](#themes) ·
 [Shortcuts](#keyboard-shortcuts) ·
 [Privacy](#privacy) ·
@@ -101,6 +102,34 @@ for a newer one every week. If you have yt-dlp on the `PATH`, that one is used a
 `nadavoria-yt-dlp.exe`. Your music, settings and sign-in stay until you delete the folders under [Files](#files).
 
 </details>
+
+## Android
+
+The same Nadavoria with screens made for a phone, from the same source and with the same version number. It needs
+Android 8.0 or newer on a 64-bit ARM phone. It is new, and **has only been tested on a virtual phone with Android 15**:
+on a real one, playback with the screen off, signing in or headphone buttons may still behave differently.
+
+- Search, browse, lyrics, endless play and radio, likes and playlists, and your Spotify library, as on Windows.
+- Made for a thumb: swipe the small player sideways for the next song or up to open it, swipe a song to the right to
+  queue it, hold it for its menu.
+- Built to keep playing with the screen off, with cover and buttons in the notification and on the lock screen, to pause
+  for calls and unplugged headphones, and to turn quieter while directions are spoken.
+- Downloads of single songs or a whole playlist, on Wi-Fi only if you like. On mobile data it takes the smaller files by
+  itself, and without a network it opens on your downloads.
+- A sleep timer: 15, 30 or 60 minutes, or the end of the song. It fades out.
+
+**To install:** open a [release](https://github.com/stakova/nadavoria/releases) on the phone, download `nadavoria.apk`
+(a release without that file has no Android app) and open it. Android asks you to allow your browser or file manager to
+install unknown apps, because this one does not come from the Play Store. That permission lets that app install any APK,
+so you can switch it off again afterwards. Google Play Protect may warn about an app it does not know. The release notes
+list the file's SHA-256.
+
+**Updating:** Nadavoria tells you when a new version is out, downloads it and checks it, and Android asks you to install
+it. The first time, Android also asks you to allow Nadavoria to install apps.
+
+**Not on Android:** drawn and pixel-art themes (Firefly Hollow among them), the theme shop, floating lyrics, Discord,
+yt-dlp (a song that YouTube's player refuses cannot be played), a music folder of your own, Android Auto, a widget, an
+equaliser, sharing to the app, and the Play Store. There is no iPhone version.
 
 ## Themes
 
@@ -286,7 +315,7 @@ Nadavoria has no telemetry. It contacts:
   music. You can switch this off in Settings. It is also asked for the list of themes and their pictures when you open
   Settings, and for a theme when you get one or the one you chose is missing. Unless you have your own yt-dlp, the setup
   and the app get it there too, and look for a newer one every week. The dictionary for Romaji comes from there when
-  you first use it; the lyrics are read on your PC. With a Spotify sign-in, two small public lists that say how its web
+  you first use it; the lyrics are read on your own device. With a Spotify sign-in, two small public lists that say how its web
   player is asked come from there, too; neither request holds anything of yours.
 
 yt-dlp itself contacts YouTube, without your account, and only for tracks that YouTube's player refuses. The services have
@@ -305,12 +334,19 @@ the resulting cookies as plain text in `session.json`.
 folder is emptied of the browser's own files when you sign out, and everything is deleted. Spotify does not offer or
 support this way of reading your library, so it can stop working, and it is at your own risk.
 
+On a phone, settings, sign-ins and downloads are in the app's own storage, which other apps cannot read and Android does
+not back up; removing the app deletes them. Signing in opens the site's own page in Android's web view, which is emptied
+afterwards.
+
 ### Files
+
+On Windows:
 
 | What | Where |
 |---|---|
 | Settings, themes, queue and session | `%APPDATA%\Nadavoria` |
 | Music | `%LOCALAPPDATA%\Nadavoria\cache`, or a folder you choose in Settings |
+| Covers of downloads | `%LOCALAPPDATA%\Nadavoria\covers` |
 
 `NADA_DATA=<folder>` keeps everything in one folder, and `NADA_SESSION=<file>` moves only the session.
 
@@ -321,7 +357,8 @@ Nadavoria, this will apply: free code signing provided by [SignPath.io](https://
 [SignPath Foundation](https://signpath.org).
 
 - **What is signed:** `nadavoria.exe` and `nadavoria-setup.exe`, built by [GitHub Actions](.github/workflows/release.yml)
-  from the source in this repository. yt-dlp is another project's program and is not signed by us.
+  from the source in this repository. yt-dlp is another project's program and is not signed by us. `nadavoria.apk` is
+  not part of this: it is signed with a key of the project's own, as Android asks of every app.
 - **Committer and reviewer:** [stakova](https://github.com/stakova), who reviews every pull request before it is merged.
 - **Approver:** [stakova](https://github.com/stakova), who approves the signing of each release by hand.
 - **Privacy policy:** see [Privacy](#privacy).
@@ -343,6 +380,8 @@ shortcut, run this; `-Uninstall` removes both and keeps your data.
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
+
+The Android app is built with `python scripts/android.py`; [CLAUDE.md](CLAUDE.md#run-and-verify) says what it needs.
 
 ### Development
 
@@ -374,6 +413,7 @@ available under the same licence.
 It is built with [Slint](https://slint.dev) (used under GPL-3.0),
 [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL-2.0) and [libopus](https://opus-codec.org) (BSD-3-Clause).
 The other libraries have permissive licences such as MIT, Apache-2.0 and BSD. All of their texts are in
-[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
+[THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt),
+which the installer puts beside the program and the APK carries inside it.
 
 Nadavoria is an unofficial project and is not affiliated with YouTube, Google or Spotify.

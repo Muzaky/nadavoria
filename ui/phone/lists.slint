@@ -1,0 +1,120 @@
+// Where to put a song: the lists of the account, or a new one.
+import { Theme } from "../theme.slint";
+import { Button, Cover, Field } from "../controls.slint";
+import { Backend, Choice, Lists } from "../state.slint";
+import { Bottom } from "bottom.slint";
+
+component ListRow inherits Rectangle {
+    in property <Choice> list;
+    height: 60px;
+    opacity: Lists.changing ? 0.5 : 1;
+    background: touch.pressed && !Lists.changing ? Theme.pressed : transparent;
+    accessible-role: button;
+    accessible-label: root.list.title + ", " + root.list.about;
+    accessible-enabled: !Lists.changing;
+    accessible-action-default => { root.choose(); }
+    function choose() { if (!Lists.changing) { Backend.put-in(root.list.id, root.list.title); } }
+    touch := TouchArea { clicked => { root.choose(); } }
+    Cover { x: 20px; y: 6px; width: 48px; height: 48px; url: root.list.thumb; }
+    VerticalLayout {
+        x: 80px;
+        width: parent.width - 100px;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.list.title; color: Theme.text; font-size: Theme.text-size; font-weight: 600; overflow: elide; accessible-role: none; }
+        Text { text: root.list.about; color: Theme.dim; font-size: Theme.small-size; overflow: elide; accessible-role: none; }
+    }
+}
+
+export component ListsSheet inherits Rectangle {
+    in property <length> foot;
+    // Under the sheet's title, down to the foot.
+    property <length> room: root.height - 48px - 64px - 12px - root.foot;
+    property <bool> shown: Lists.open;
+    // `Bottom` shuts itself, so its `open` is told and not bound: a binding would be lost with that.
+    property <bool> typing;
+    changed shown => { root.follow(); }
+    init => { root.follow(); }
+    function follow() {
+        // Away from the field, so that the on-screen keyboard goes. Only then: the frame may hold the keys.
+        if (root.typing) { rest.focus(); }
+        if (root.shown) {
+            name.text = "";
+            list.content-y = 0px;
+        }
+        sheet.open = root.shown;
+    }
+    function make() { if (!name.text.is-empty && !Lists.changing) { Backend.put-in-new(name.text); } }
+    visible: sheet.visible;
+    rest := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
+
+    sheet := Bottom {
+        title: "Add to playlist";
+        foot: root.foot;
+        closed => { Backend.close-lists(); }
+        Rectangle {
+            // While somebody types it is as tall as it can be: the field is then far above the keyboard.
+            height: root.typing ? root.room : min(top.preferred-height + Lists.all.length * 60px, root.room);
+            clip: true;
+            top := VerticalLayout {
+                y: 0;
+                height: self.preferred-height;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                Text { text: Lists.song; color: Theme.dim; font-size: Theme.small-size; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    name := Field {
+                        horizontal-stretch: 1;
+                        height: 48px;
+                        background: Theme.text.with-alpha(0.08);
+                        placeholder: "New playlist";
+                        accepted => { root.make(); }
+                        changed focused => { root.typing = self.focused; }
+                    }
+                    Button {
+                        height: 48px;
+                        text: "Create";
+                        enabled: !name.text.is-empty && !Lists.changing;
+                        clicked => { root.make(); }
+                    }
+                }
+                if Lists.note != "": Text {
+                    text: Lists.note;
+                    color: Theme.error;
+                    font-size: Theme.small-size;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+                if Lists.can-retry: HorizontalLayout {
+                    alignment: start;
+                    Button { height: 48px; text: "Retry"; clicked => { Backend.ask-lists(); } }
+                }
+                if Lists.asking: Text {
+                    text: "Looking for your playlists…";
+                    color: Theme.dim;
+                    font-size: Theme.small-size;
+                    accessible-role: text;
+                }
+                if !Lists.asking && Lists.note == "" && Lists.all.length == 0: Text {
+                    text: "No playlists yet";
+                    color: Theme.dim;
+                    font-size: Theme.small-size;
+                    accessible-role: text;
+                }
+            }
+            list := Flickable {
+                y: top.height;
+                height: max(0px, parent.height - self.y);
+                content-height: Lists.all.length * 60px;
+                for one[i] in Lists.all: ListRow {
+                    y: i * 60px;
+                    width: list.width;
+                    list: one;
+                }
+            }
+        }
+    }
+}

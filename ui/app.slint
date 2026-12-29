@@ -1,13 +1,14 @@
 import { Spot, Stage, Theme, Tile } from "theme.slint";
 import { Button, Cover, Edge, Hint, Icon, IconButton, Ring, Scene } from "controls.slint";
-import { Backend, Lists, Nav, Now, Page, Prefs, Tip, Update, Words } from "state.slint";
+import { Backend, Lists, Nav, Now, Page, Phone, Prefs, Sleep, Tip, Update, Words } from "state.slint";
 import { PlayBar } from "playbar.slint";
 import { Content } from "pages.slint";
 import { ListsView } from "lists.slint";
+import { SleepMenu } from "sleep.slint";
 export { Tray, TrayMenu } from "tray.slint";
 export { Floating } from "floating.slint";
 
-export { Backend, Lists, Now, Page, Prefs, Spot, Stage, Theme, Tile, Update, Words }
+export { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Spot, Stage, Theme, Tile, Update, Words }
 
 component NavItem inherits Rectangle {
     in property <Nav> to;
@@ -144,9 +145,27 @@ export component AppWindow inherits Window {
     default-font-family: Theme.font;
     default-font-size: Theme.text-size;
 
-    public function focus-search() { content.focus-search(); }
+    // The sleep timer's popup is open.
+    property <bool> sleeping;
+    function sleep() {
+        if (!root.sleeping && (Now.any || Sleep.kind != 0)) {
+            Tip.text = "";
+            root.sleeping = true;
+        }
+    }
+    function wake() {
+        root.sleeping = false;
+        keys.focus();
+    }
+    public function focus-search() {
+        root.sleeping = false;
+        content.focus-search();
+    }
     // Keys reach nobody once the element that had the focus is gone.
-    public function take-keys() { keys.focus(); }
+    public function take-keys() {
+        root.sleeping = false;
+        keys.focus();
+    }
     init => { keys.focus(); }
 
     keys := FocusScope {
@@ -173,6 +192,7 @@ export component AppWindow inherits Window {
             if (e.text == "h" || e.text == "H") { if (Now.any && !e.repeat) { Backend.heart(); } return accept; }
             if (e.text == "p" || e.text == "P") { if (Now.any && !e.repeat) { Backend.choose-list(); } return accept; }
             if (e.text == "m" || e.text == "M") { player.mute(); return accept; }
+            if (e.text == "t" || e.text == "T") { if (!e.repeat) { root.sleep(); } return accept; }
             if (e.text == "s" || e.text == "S") { Backend.shuffle(); return accept; }
             if (e.text == "r" || e.text == "R") { Backend.repeat(); return accept; }
             reject
@@ -232,6 +252,7 @@ export component AppWindow inherits Window {
             width: root.width - 24px;
             away: art.way;
             lyrics => { art.turn(); }
+            sleep => { root.sleep(); }
         }
         // The one picture of what plays. It lies in the player, or large on a page, and travels
         // between the two.
@@ -308,6 +329,12 @@ export component AppWindow inherits Window {
             Ring { on: scope.has-focus; radius: art.border-radius; }
         }
         ListsView { width: 100%; height: 100%; }
+        if root.sleeping: SleepMenu {
+            width: 100%;
+            height: 100%;
+            anchor: { x: player.x + player.moon-middle, y: player.y - 8px };
+            closed => { root.wake(); }
+        }
         tip := Rectangle {
             property <bool> shows: Tip.text != "";
             property <string> last;

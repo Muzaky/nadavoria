@@ -1,0 +1,557 @@
+// The lyrics over the whole screen: what plays on top, the lines, and the progress with play at the bottom.
+import { Theme } from "../theme.slint";
+import { Backend, Now, Phone, WordLine, Words } from "../state.slint";
+import { Button, Switch } from "../controls.slint";
+import { Glyph, Sign } from "icons.slint";
+import { Bottom } from "bottom.slint";
+
+// A symbol to press, 48 px each way; a minus is drawn here, for there is no sign of it.
+component Key inherits Rectangle {
+    in property <Sign> sign;
+    in property <bool> minus;
+    in property <string> label;
+    out property <bool> pressed <=> touch.pressed;
+    callback clicked <=> touch.clicked;
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: touch.pressed ? Theme.pressed : Theme.pressed.with-alpha(0);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { touch.clicked(); }
+    if !root.minus: Glyph { sign: root.sign; ink: Theme.text; }
+    if root.minus: Rectangle { width: 16px; height: 2px; border-radius: 1px; background: Theme.text; }
+    touch := TouchArea { }
+}
+
+// Moves the lyrics a tenth of a second, and goes on while it is held.
+component Nudge inherits Key {
+    in property <float> by;
+    property <bool> held;
+    clicked => {
+        if (!root.held) { Backend.shift-lyrics(root.by); }
+        root.held = false;
+    }
+    Timer {
+        interval: root.held ? 70ms : 450ms;
+        running: root.pressed;
+        triggered => {
+            root.held = true;
+            Backend.shift-lyrics(root.by);
+        }
+    }
+}
+
+// Three dots that fill while nobody sings.
+component Dots inherits Rectangle {
+    in property <bool> on;
+    in property <length> size;
+    property <float> seen: root.on ? 1 : 0;
+    animate seen { duration: Theme.place; }
+    height: root.size * 1.3;
+    for i in 3: Rectangle {
+        property <float> full: root.on ? clamp(Words.passed * 3 - i, 0, 1) : 0;
+        property <length> side: root.size * (0.3 + (Theme.still ? 0 : 0.08 * self.full));
+        x: root.size * (0.25 + i * 0.6) - self.side / 2;
+        y: (root.height - self.side) / 2;
+        width: self.side;
+        height: self.side;
+        border-radius: self.side / 2;
+        visible: root.seen > 0;
+        background: Theme.text.with-alpha(root.seen * (0.25 + 0.75 * self.full));
+    }
+}
+
+// Moves everything in the lyrics, as `Glide` of ui/nowplaying.slint does: 40 times a second, and only while
+// something is on its way.
+global Glide {
+    in-out property <int> tick;
+    in-out property <int> left;
+    public function wake() { root.left = 30 * max(1, Theme.motion); }
+    // The part of its way that something goes in one tick.
+    public pure function pace(usual: float) -> float {
+        (root.left <= 0 || Theme.motion <= 0) ? 1 : 1 - Math.pow(1 - usual, 1 / Theme.motion)
+    }
+}
+
+// Words that lead to a page.
+component Credit inherits Rectangle {
+    in property <string> text;
+    in property <string> page;
+    width: words.preferred-width + 16px;
+    height: 48px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { Backend.open-credit(root.page); }
+    words := Text {
+        text: root.text;
+        color: touch.pressed ? Theme.text : Theme.dim;
+        font-size: Theme.small-size;
+        accessible-role: none;
+    }
+    touch := TouchArea { clicked => { Backend.open-credit(root.page); } }
+}
+
+// Where the lyrics are from.
+component Source inherits HorizontalLayout {
+    alignment: start;
+    height: 48px;
+    if Words.page == "": Text {
+        text: "Lyrics: " + Words.source;
+        color: Theme.dim;
+        font-size: Theme.small-size;
+        vertical-alignment: center;
+    }
+    if Words.page != "": Credit {
+        text: "Lyrics from " + Words.source;
+        page: Words.page;
+    }
+    if Words.by != "": Credit {
+        text: "by " + Words.by;
+        page: Words.by-page;
+    }
+}
+
+component SungLine inherits Rectangle {
+    in property <WordLine> line;
+    in property <bool> on;
+    // Lines between it and the one that is sung.
+    in property <int> far;
+    in property <length> size;
+    // Close enough to be seen; the others only take their room.
+    in property <bool> near;
+    // Somebody scrolls, and wants to read.
+    in property <bool> reading;
+    // 0 where it leaves the view.
+    in property <float> fade;
+    callback clicked;
+    property <float> want-strength: root.on ? 1 : touch.pressed ? 0.95 : root.reading ? 0.7
+        : root.far <= 1 ? 0.5 : root.far == 2 ? 0.42 : root.far == 3 ? 0.35 : 0.28;
+    changed want-strength => { Glide.wake(); }
+    property <float> strength;
+    property <float> want-grown: root.on ? 1.1 : 1;
+    property <float> grown: 1;
+    function step() {
+        let way = root.near ? Glide.pace(0.3) : 1;
+        root.strength += (root.want-strength - root.strength) * way;
+        root.grown += (root.want-grown - root.grown) * (Theme.still ? 1 : way);
+    }
+    property <int> tick: Glide.tick;
+    changed tick => { root.step(); }
+    // In steps: a change too small to see is not worth a repaint.
+    property <float> seen: Math.round(root.strength * root.fade * 50) / 50;
+    property <length> font: Math.round(root.size * root.grown / 1phx) * 1phx;
+    height: max(48px, (root.line.text == "" ? root.size * 1.3 : plain.preferred-height)
+        + (root.line.roman == "" ? 0px : plain-roman.preferred-height) + root.size * 0.6);
+    accessible-role: button;
+    accessible-label: root.line.text == "" ? "Break" : root.line.text;
+    accessible-action-default => { root.clicked(); }
+    // Takes the room. It breaks where the larger one does, for its width grows with it.
+    plain := Text {
+        width: root.width / 1.1;
+        visible: false;
+        text: root.line.text;
+        font-family: Theme.title-font;
+        font-size: root.size;
+        font-weight: 700;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    plain-roman := Text {
+        width: root.width / 1.1;
+        visible: false;
+        text: root.line.roman;
+        font-size: max(Theme.small-size, root.size * 0.55);
+        font-weight: 600;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+    // Not blurred as on Windows: the five copies it takes cost half as much again per frame on a phone's
+    // screen, and at its density they look like a misprint.
+    if root.near && root.line.text != "" && root.seen > 0: copy := VerticalLayout {
+        property <color> ink: Theme.text.with-alpha(root.seen);
+        x: 0;
+        y: (root.height - self.height) / 2;
+        width: root.width / 1.1 * (root.font / root.size);
+        height: self.preferred-height;
+        Text {
+            text: root.line.text;
+            color: copy.ink;
+            font-family: Theme.title-font;
+            font-size: root.font;
+            font-weight: 700;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+        if root.line.roman != "": Text {
+            text: root.line.roman;
+            color: copy.ink;
+            font-size: max(Theme.small-size, root.font * 0.55);
+            font-weight: 600;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+    if root.line.text == "": Dots { x: 0; width: 100%; on: root.on; size: root.size; }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Lyrics that follow the voice. A finger scrolls them freely, and they come back 4 s later.
+component SungView inherits Rectangle {
+    property <length> size: clamp(Math.round(root.width / 15px) * 1px, 22px, 28px);
+    // Where the middle of the sung line lies in the song; of a tall one, a place nearer its top, so that it
+    // begins in sight.
+    property <length> middle;
+    // The sung line rests this far down.
+    property <length> lead: root.height * 0.3;
+    property <bool> reading;
+    // How far the song is scrolled: by the voice, or by the finger.
+    property <length> place: root.middle - root.lead;
+    property <length> read: -list.content-y - root.lead;
+    clip: true;
+    // The first sight of a song does not glide in.
+    property <bool> placed;
+    function follow() {
+        if (!root.reading) { list.content-y = -(root.place + root.lead); }
+    }
+    changed place => {
+        root.follow();
+        Glide.wake();
+    }
+    changed reading => {
+        root.follow();
+        Glide.wake();
+    }
+    init => {
+        root.follow();
+        Glide.wake();
+    }
+    Timer {
+        interval: 25ms;
+        running: Glide.left > 0;
+        triggered => {
+            Glide.left -= 1;
+            Glide.tick += 1;
+            if (Words.active >= 0 && root.middle > 0px) { root.placed = true; }
+        }
+    }
+    pause := Timer {
+        interval: 4s;
+        running: root.reading;
+        triggered => { root.reading = false; }
+    }
+    list := Flickable {
+        content-width: self.width;
+        content-height: all.preferred-height + root.height;
+        flicked => {
+            root.reading = true;
+            pause.restart();
+        }
+        // It still rolls after the finger has left.
+        changed content-y => { if (root.reading) { pause.restart(); } }
+        all := VerticalLayout {
+            x: 24px;
+            y: 0;
+            width: root.width - 48px;
+            height: self.preferred-height;
+            alignment: start;
+            for l[i] in Words.lines: slot := Rectangle {
+                property <bool> on: i == Words.active;
+                property <length> at: self.on ? self.y + min(self.height / 2, root.lead - 8px) : 0px;
+                changed at => { if (self.on) { root.middle = self.at; } }
+                // Where this line takes the song to be; it follows `place`.
+                property <length> mine;
+                // While somebody reads, the finger says it, and it goes on from there.
+                property <length> read: root.read;
+                changed read => { if (root.reading) { self.mine = self.read; } }
+                init => {
+                    if (self.on) { root.middle = self.at; }
+                    self.mine = root.place;
+                }
+                // The top of the line in the view.
+                property <length> top: self.y - (root.reading ? root.read : self.mine);
+                property <int> tick: Glide.tick;
+                changed tick => {
+                    if (!root.reading) {
+                        // Who is further below follows later.
+                        self.mine += (root.place - self.mine) * (!root.placed || Theme.still ? 1
+                            : Glide.pace(0.3 - 0.016 * clamp(i - Words.active, 0, 8)));
+                    }
+                }
+                height: row.height;
+                row := SungLine {
+                    x: 0;
+                    y: Math.round((slot.top - slot.y - list.content-y) / 1phx) * 1phx;
+                    width: slot.width;
+                    line: l;
+                    on: slot.on;
+                    far: abs(i - Words.active);
+                    near: slot.top < root.height && slot.top > -root.height / 2;
+                    size: root.size;
+                    reading: root.reading;
+                    fade: slot.on && !root.reading ? 1 : clamp((slot.top + root.size * 0.5) / (root.size * 1.2), 0, 1)
+                        * clamp((root.height - slot.top - root.size * 1.5) / (root.size * 2), 0, 1);
+                    clicked => {
+                        root.reading = false;
+                        Backend.seek(max(0, l.at + Words.shift));
+                    }
+                }
+            }
+            if Words.source != "": credits := Rectangle {
+                height: 48px;
+                Source {
+                    x: 0;
+                    y: Math.round((-(root.reading ? root.read : root.place) - list.content-y) / 1phx) * 1phx;
+                }
+            }
+        }
+    }
+}
+
+// Lyrics without times: a text to scroll.
+component WordsView inherits Flickable {
+    content-width: self.width;
+    content-height: lines.preferred-height;
+    lines := VerticalLayout {
+        x: 24px;
+        y: 0;
+        width: root.width - 48px;
+        height: self.preferred-height;
+        padding-top: 16px;
+        padding-bottom: 24px;
+        spacing: 12px;
+        for l in Words.lines: VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: l.text;
+                color: Theme.text;
+                font-family: Theme.title-font;
+                font-size: 22px;
+                font-weight: 700;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+            if l.roman != "": Text {
+                text: l.roman;
+                color: Theme.dim;
+                font-size: Theme.text-size;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+        if Words.source != "": Source { }
+    }
+}
+
+export component LyricsView inherits Rectangle {
+    // The status bar and the gesture area.
+    in property <length> head;
+    in property <length> foot;
+
+    property <float> shown: Phone.lyrics-open ? 1 : 0;
+    animate shown { duration: Theme.travel; easing: ease-out; }
+    // Nothing of it exists while it is closed.
+    property <bool> up: Phone.lyrics-open || root.shown > 0;
+    property <length> pulled: drag.swiping ? max(0px, drag.current-position.y - drag.pressed-position.y) : 0px;
+    property <length> off: (1 - root.shown) * root.height + root.pulled;
+    property <bool> options;
+    visible: root.up;
+
+    // What lies behind is painted when somebody looks.
+    function paint() {
+        if (Phone.lyrics-open && root.width > 0 && root.height > 0) { Backend.misty(root.width, root.height); }
+    }
+    property <bool> open: Phone.lyrics-open;
+    changed open => {
+        root.options = false;
+        root.paint();
+    }
+    changed width => { root.paint(); }
+    changed height => { root.paint(); }
+    init => { root.paint(); }
+
+    // Closes the options, else the lyrics. False when they are not open.
+    public function back() -> bool {
+        if (!Phone.lyrics-open) { return false; }
+        if (root.options) { root.options = false; } else { Phone.lyrics-open = false; }
+        return true;
+    }
+
+    if root.up: Rectangle {
+        x: 0;
+        y: root.off;
+        width: root.width;
+        height: root.height;
+        background: @linear-gradient(160deg, Theme.background, Theme.background-end);
+        // Nothing falls through to what lies under it.
+        TouchArea { }
+        if Words.mist.width > 0: Image { width: 100%; height: 100%; image-fit: fill; source: Words.mist; }
+
+        body := Rectangle {
+            x: 0;
+            y: root.head + 72px;
+            width: parent.width;
+            height: parent.height - self.y - root.foot - 80px;
+            if Words.note == "" && Words.synced: SungView { width: 100%; height: 100%; }
+            if Words.note == "" && !Words.synced: WordsView { width: 100%; height: 100%; }
+            if Words.note != "": VerticalLayout {
+                padding-left: 32px;
+                padding-right: 32px;
+                alignment: center;
+                spacing: 16px;
+                Text {
+                    text: Words.note;
+                    color: Theme.dim;
+                    font-size: Theme.text-size;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+                if Words.can-retry: HorizontalLayout {
+                    alignment: center;
+                    Button { height: 48px; text: "Retry"; clicked => { Backend.retry(); } }
+                }
+            }
+        }
+
+        // The progress, then play in the middle and the options at its side.
+        Rectangle {
+            y: parent.height - root.foot - 80px;
+            height: 80px;
+            if !Now.live: Rectangle {
+                x: 24px;
+                y: 0;
+                width: parent.width - 48px;
+                height: 2px;
+                background: Theme.text.with-alpha(0.18);
+                Rectangle {
+                    x: 0;
+                    // Whole pixels, so that it repaints only when it has moved.
+                    width: Math.round(parent.width * clamp(Now.position / max(1, Now.duration), 0, 1) / 1phx) * 1phx;
+                    background: Theme.text;
+                }
+            }
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: 12px;
+                width: 56px;
+                height: 56px;
+                border-radius: 28px;
+                background: play.pressed ? Theme.plain-hover : Theme.plain;
+                accessible-role: button;
+                accessible-label: Now.playing ? "Pause" : "Play";
+                accessible-action-default => { Backend.toggle(); }
+                Glyph { sign: Now.playing ? Sign.pause : Sign.play; ink: Theme.text; size: 28px; }
+                play := TouchArea { clicked => { Backend.toggle(); } }
+            }
+            if Words.note == "" && (Words.synced || Words.japanese): Key {
+                x: parent.width - self.width - 12px;
+                y: 16px;
+                sign: Sign.more;
+                label: "Lyrics options";
+                clicked => { root.options = true; }
+            }
+        }
+    }
+
+    // The top row. The handler stays where it is while the screen follows the finger.
+    drag := SwipeGestureHandler {
+        x: 0;
+        y: root.head;
+        width: root.width;
+        height: 72px;
+        handle-swipe-down: true;
+        swiped => {
+            if (self.current-position.y - self.pressed-position.y > 64px) { Phone.lyrics-open = false; }
+        }
+        if root.up: Rectangle {
+            x: 0;
+            y: root.off;
+            HorizontalLayout {
+                padding-left: 24px;
+                padding-right: 12px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 12px;
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    border-radius: 8px;
+                    clip: true;
+                    Image { width: 100%; height: 100%; source: Backend.cover(Now.thumb, 48px, Backend.version); }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text { text: Now.title; color: Theme.text; font-size: Theme.text-size; font-weight: 600; overflow: elide; }
+                    Text { text: Now.artist; color: Theme.dim; font-size: Theme.small-size; overflow: elide; }
+                }
+                Key {
+                    sign: Sign.down;
+                    label: "Close lyrics";
+                    clicked => { Phone.lyrics-open = false; }
+                }
+            }
+        }
+    }
+
+    Bottom {
+        width: 100%;
+        height: 100%;
+        open <=> root.options;
+        title: "Lyrics";
+        foot: root.foot;
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 12px;
+            spacing: 4px;
+            if Words.synced: HorizontalLayout {
+                height: 56px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Timing";
+                    color: Theme.text;
+                    font-size: Theme.text-size;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Nudge { minus: true; label: "Lyrics earlier, hold for more"; by: -0.1; }
+                }
+                Rectangle {
+                    width: 72px;
+                    accessible-role: button;
+                    accessible-label: Words.shift == 0 ? "Lyrics timing" : "Put the lyrics timing back";
+                    accessible-action-default => { Backend.shift-lyrics(0); }
+                    Text {
+                        text: (Words.shift > 0 ? "+" : Words.shift < 0 ? "−" : "") + Math.round(abs(Words.shift) * 10) / 10 + " s";
+                        color: Words.shift == 0 ? Theme.dim : Theme.accent;
+                        font-size: Theme.text-size;
+                        font-weight: 600;
+                        accessible-role: none;
+                    }
+                    TouchArea { enabled: Words.shift != 0; clicked => { Backend.shift-lyrics(0); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Nudge { sign: Sign.add; label: "Lyrics later, hold for more"; by: 0.1; }
+                }
+            }
+            if Words.japanese: HorizontalLayout {
+                padding-right: 8px;
+                Switch {
+                    height: 56px;
+                    text: "Latin letters";
+                    note: Words.romaji-loads ? "Loading…" : "Under each Japanese line";
+                    on: Words.romaji;
+                    clicked => { if (!Words.romaji-loads) { Backend.set-romaji(!Words.romaji); } }
+                }
+            }
+        }
+    }
+}

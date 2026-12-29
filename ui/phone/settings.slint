@@ -1,0 +1,496 @@
+// The settings of a phone: one page of a few groups, every row for a thumb.
+import { AboutSlint } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { Backend, Look, Phone, Prefs, Update } from "../state.slint";
+import { Glyph, Sign } from "icons.slint";
+
+component Note inherits Text {
+    in property <bool> bad;
+    color: root.bad ? Theme.error : Theme.dim;
+    font-size: Theme.small-size;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+component Name inherits Text {
+    color: Theme.text;
+    font-size: Theme.text-size;
+    font-weight: 600;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+// A group of rows under its name.
+component Group inherits VerticalLayout {
+    in property <string> name;
+    spacing: 8px;
+    Text {
+        x: 16px;
+        width: root.width - 32px;
+        text: root.name;
+        color: Theme.dim;
+        font-size: Theme.small-size;
+        font-weight: 700;
+        accessible-role: text;
+    }
+    Rectangle {
+        background: Theme.text.with-alpha(0.06);
+        border-radius: Theme.corner-radius;
+        VerticalLayout {
+            alignment: start;
+            @children
+        }
+    }
+}
+
+// Words at the left, and the whole row is the switch.
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> on;
+    callback clicked;
+    min-height: max(56px, words.preferred-height);
+    border-radius: Theme.corner-radius;
+    background: touch.pressed ? Theme.text.with-alpha(0.08) : transparent;
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-description: root.note;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    words := HorizontalLayout {
+        padding: 16px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Name { text: root.text; accessible-role: none; }
+            if root.note != "": Note { text: root.note; accessible-role: none; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 28px;
+                border-radius: min(14px, Theme.corner-radius);
+                background: root.on ? Theme.accent : Theme.text.with-alpha(0.2);
+                Rectangle {
+                    x: root.on ? parent.width - self.width - 4px : 4px;
+                    width: 20px;
+                    height: 20px;
+                    border-radius: min(10px, Theme.corner-radius);
+                    background: root.on ? Theme.on-accent : Theme.text;
+                    animate x { duration: Theme.still ? 0ms : Theme.quick; easing: ease-out; }
+                }
+            }
+        }
+    }
+}
+
+component Push inherits Rectangle {
+    in property <string> text;
+    in property <string> label: root.text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: max(48px, words.preferred-height + 24px);
+    min-width: words.preferred-width + 32px;
+    border-radius: min(self.height / 2, Theme.corner-radius);
+    background: root.primary ? (touch.pressed ? Theme.accent.mix(Theme.text, 0.7) : Theme.accent)
+        : Theme.text.with-alpha(touch.pressed ? 0.2 : 0.1);
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    words := Text {
+        text: root.text;
+        color: root.primary ? Theme.on-accent : Theme.text;
+        font-size: Theme.text-size;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// One of a few, side by side.
+component Pick inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: max(48px, words.preferred-height + 24px);
+    horizontal-stretch: 1;
+    border-radius: min(self.height / 2, Theme.corner-radius);
+    background: root.on ? Theme.text : Theme.text.with-alpha(touch.pressed ? 0.2 : 0.1);
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    words := Text {
+        // A width of its own, so that longer words do not make their one wider than the others.
+        x: 0;
+        width: parent.width;
+        text: root.text;
+        color: root.on ? Theme.background-end : Theme.text;
+        font-size: Theme.small-size;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+}
+
+// A service: its mark, who is signed in, and the way in or out.
+component Account inherits VerticalLayout {
+    in property <bool> spotify;
+    in property <bool> signed-in;
+    in property <string> name;
+    in property <string> state;
+    in property <bool> busy;
+    // The stored sign-in is not taken any more.
+    in property <bool> refused;
+    in property <string> note;
+    callback sign-in();
+    callback sign-out();
+    property <string> service: root.spotify ? "Spotify" : "YouTube Music";
+    padding: 16px;
+    spacing: 12px;
+    HorizontalLayout {
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: 24px;
+                background: Theme.text.with-alpha(0.1);
+                Image {
+                    width: 24px;
+                    height: 24px;
+                    source: Backend.mark(root.spotify, 24px);
+                    colorize: Theme.text;
+                    accessible-role: none;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 4px;
+            Name { text: root.name; wrap: no-wrap; overflow: elide; }
+            Note { text: root.state; }
+        }
+    }
+    if root.note != "": Note { text: root.note; bad: true; }
+    if !root.signed-in || root.refused: Push {
+        text: root.busy ? "Signing in…" : root.signed-in ? "Sign in again" : "Sign in";
+        label: self.text + ", " + root.service;
+        primary: true;
+        enabled: !root.busy;
+        clicked => { root.sign-in(); }
+    }
+    if root.signed-in: Push {
+        text: "Sign out";
+        label: "Sign out of " + root.service;
+        enabled: !root.busy;
+        clicked => { root.sign-out(); }
+    }
+}
+
+// A theme as a small screen in its own colours. Flat: it scrolls.
+component Swatch inherits Rectangle {
+    in property <Look> look;
+    in property <bool> on;
+    callback clicked;
+    height: 96px + name.preferred-height;
+    accessible-role: radio-button;
+    accessible-label: root.look.shown;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    // The ring of the chosen one, or of a press.
+    Rectangle {
+        y: 0;
+        width: parent.width;
+        height: 88px;
+        border-radius: min(16px, Theme.corner-radius);
+        border-width: 2px;
+        border-color: root.on ? Theme.accent : touch.pressed ? Theme.text.with-alpha(0.4) : transparent;
+    }
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: 80px;
+        border-radius: min(12px, Theme.corner-radius);
+        background: root.look.ground;
+        // Keeps a ground close to the card's from vanishing into it.
+        border-width: 1px;
+        border-color: Theme.text.with-alpha(0.16);
+        Rectangle { x: 8px; y: 8px; width: 24px; height: 24px; border-radius: 4px; background: root.look.accent; }
+        Rectangle { x: 40px; y: 12px; width: parent.width - 48px; height: 4px; border-radius: 2px; background: root.look.text; }
+        Rectangle { x: 40px; y: 24px; width: (parent.width - 48px) * 0.6; height: 4px; border-radius: 2px; background: root.look.text.with-alpha(0.5); }
+        Rectangle { x: 8px; y: 40px; width: parent.width - 16px; height: 12px; border-radius: 4px; background: root.look.end; }
+        Rectangle { x: 8px; y: 56px; width: parent.width - 16px; height: 16px; border-radius: min(8px, Theme.corner-radius); background: root.look.surface; }
+    }
+    name := Text {
+        y: 96px;
+        width: parent.width;
+        text: root.look.shown;
+        color: root.on ? Theme.text : Theme.dim;
+        font-size: Theme.small-size;
+        font-weight: 600;
+        horizontal-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+}
+
+export component SettingsView inherits Flickable {
+    // What the system's bars and the app's own cover above and below.
+    in property <length> head;
+    in property <length> foot;
+    content-width: self.width;
+    content-height: all.preferred-height;
+
+    // Set by a first tap on Clear; the second one does it.
+    property <bool> sure;
+    Timer {
+        interval: 4s;
+        running: root.sure;
+        triggered => { root.sure = false; }
+    }
+
+    all := VerticalLayout {
+        property <length> column: min(root.width - 32px, 560px);
+        x: (root.width - self.width) / 2;
+        y: 0;
+        width: self.column;
+        padding-top: root.head + 16px;
+        padding-bottom: root.foot + 24px;
+        spacing: 24px;
+        alignment: start;
+
+        Text {
+            text: "Settings";
+            color: Theme.text;
+            font-family: Theme.title-font;
+            font-size: Theme.title-size;
+            font-weight: Theme.title-weight;
+            accessible-role: text;
+        }
+
+        Group {
+            name: "Accounts";
+            Account {
+                signed-in: Prefs.signed-in;
+                name: Prefs.signed-in ? Prefs.name : "YouTube Music";
+                state: Prefs.busy ? "Finish signing in on the screen that opened. Close it to cancel."
+                    : Prefs.signed-in ? "YouTube Music" + (Prefs.handle == "" ? "" : " · " + Prefs.handle)
+                    : "Not signed in. Music plays without it, too.";
+                busy: Prefs.busy;
+                refused: Prefs.refused;
+                note: Prefs.account-note;
+                sign-in => { Backend.sign-in(); }
+                sign-out => { Backend.sign-out(); }
+            }
+            if Prefs.signed-in && !Prefs.refused && Prefs.accounts.length > 1: VerticalLayout {
+                padding-bottom: 8px;
+                Text { x: 16px; width: parent.width - 32px; text: "Channel"; color: Theme.dim; font-size: Theme.small-size; }
+                for who in Prefs.accounts: Rectangle {
+                    property <bool> on: who.index == Prefs.account;
+                    height: max(56px, Theme.text-size + 40px);
+                    border-radius: Theme.corner-radius;
+                    background: pick.pressed ? Theme.text.with-alpha(0.08) : transparent;
+                    accessible-role: radio-button;
+                    accessible-label: who.name;
+                    accessible-checkable: true;
+                    accessible-checked: self.on;
+                    accessible-action-default => { if (!Prefs.busy) { Backend.switch-account(who.index); } }
+                    pick := TouchArea { clicked => { if (!Prefs.busy) { Backend.switch-account(who.index); } } }
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 16px;
+                        Name {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: who.name;
+                            wrap: no-wrap;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Glyph { sign: Sign.check; ink: Theme.accent; opacity: on ? 1 : 0; }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.text.with-alpha(0.08); }
+            Account {
+                spotify: true;
+                signed-in: Prefs.spotify-in;
+                name: Prefs.spotify-in ? Prefs.spotify-name : "Spotify";
+                state: Prefs.spotify-busy ? "Finish signing in on the screen that opened. Close it to cancel."
+                    : Prefs.spotify-in ? "Spotify · Its songs play from YouTube Music."
+                    : "Not signed in. Its songs play from YouTube Music. Spotify does not offer or support this.";
+                busy: Prefs.spotify-busy;
+                refused: Prefs.spotify-refused;
+                note: Prefs.spotify-note != "" ? Prefs.spotify-note
+                    : Prefs.spotify-refused && !Prefs.spotify-busy ? "Spotify ended this sign-in. Sign in again." : "";
+                sign-in => { Backend.sign-in-spotify(); }
+                sign-out => { Backend.sign-out-spotify(); }
+            }
+            if Prefs.signed-in && Prefs.spotify-in: VerticalLayout {
+                padding: 16px;
+                padding-top: 0px;
+                spacing: 8px;
+                Name { text: "Music from"; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    for from[i] in ["Both", "YouTube", "Spotify"]: Pick {
+                        text: from;
+                        on: Prefs.shows == i;
+                        clicked => { Backend.show(i); }
+                    }
+                }
+            }
+        }
+
+        Group {
+            name: "Playback";
+            Toggle {
+                text: "Save data";
+                note: "Smaller files that sound a little less good. On mobile data this is always on.";
+                on: Prefs.data-saver;
+                clicked => { Backend.set-data-saver(!Prefs.data-saver); }
+            }
+            Toggle {
+                text: "Keep playing similar songs";
+                note: "When your queue ends, similar songs follow.";
+                on: Prefs.endless;
+                clicked => { Backend.set-endless(!Prefs.endless); }
+            }
+            Toggle {
+                text: "Download on Wi-Fi only";
+                note: "On mobile data, downloads wait.";
+                on: Phone.wifi-only;
+                clicked => { Phone.set-wifi-only(!Phone.wifi-only); }
+            }
+        }
+
+        // Only the app's own look comes with a phone.
+        if Prefs.themes.length > 1: Group {
+            name: "Look";
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                tiles := Rectangle {
+                    property <length> gap: 8px;
+                    property <length> room: all.column - 24px;
+                    property <int> across: max(2, Math.floor((self.room + self.gap) / (80px + self.gap)));
+                    property <length> side: (self.room - (self.across - 1) * self.gap) / self.across;
+                    property <int> lines: Math.ceil(Prefs.themes.length / self.across);
+                    property <length> line: 96px + Theme.small-size * 1.5;
+                    height: max(0px, self.lines * (self.line + self.gap) - self.gap);
+                    for look[i] in Prefs.themes: Swatch {
+                        x: mod(i, tiles.across) * (tiles.side + tiles.gap);
+                        y: Math.floor(i / tiles.across) * (tiles.line + tiles.gap);
+                        width: tiles.side;
+                        look: look;
+                        on: Prefs.theme == look.name;
+                        clicked => { Backend.set-theme(look.name); }
+                    }
+                }
+                if Prefs.theme-note != "": Note { text: Prefs.theme-note; bad: true; }
+            }
+        }
+
+        Group {
+            name: "Storage";
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                Name { text: Prefs.used + " in use"; }
+                Note { text: "Space for songs you played"; }
+                for line in [[256, 1024, 2048], [5120, 10240, 51200]]: HorizontalLayout {
+                    spacing: 8px;
+                    for mb in line: Pick {
+                        text: mb < 1024 ? mb + " MB" : mb / 1024 + " GB";
+                        on: Prefs.limit-mb == mb;
+                        clicked => { Backend.set-limit(mb); }
+                    }
+                }
+                Note { text: "Clearing removes the songs you played. Your downloads stay."; }
+                Push {
+                    text: root.sure ? "Tap again to clear" : "Clear";
+                    primary: root.sure;
+                    clicked => {
+                        if (root.sure) { Backend.clear-cache(); }
+                        root.sure = !root.sure;
+                    }
+                }
+            }
+        }
+
+        Group {
+            name: "About";
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Name { text: "Nadavoria " + Prefs.version; }
+                if Update.loading || Update.note != "" || Update.version != "": Note {
+                    text: Update.loading ? "Updating to " + Update.version + "… " + Math.round(Update.progress * 100) + " %"
+                        : Update.note != "" ? Update.note
+                        : "Version " + Update.version + " is here.";
+                    bad: Update.failed && !Update.loading;
+                }
+                if Update.loading: Rectangle {
+                    height: 4px;
+                    border-radius: 2px;
+                    background: Theme.text.with-alpha(0.15);
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * clamp(Update.progress, 0, 1);
+                        border-radius: 2px;
+                        background: Theme.accent;
+                    }
+                }
+                if Update.version != "" && !Update.loading: Push {
+                    text: "Update";
+                    primary: true;
+                    clicked => { Backend.update(); }
+                }
+                if Update.version != "": Push { text: "What’s new"; clicked => { Backend.update-page(); } }
+                if Update.version == "": Push {
+                    text: Update.asking ? "Looking for updates…" : "Look for updates";
+                    enabled: !Update.asking;
+                    clicked => { Backend.look-for-update(); }
+                }
+            }
+            Toggle {
+                text: "Look for updates by itself";
+                note: "Asks GitHub when Nadavoria starts and once a day.";
+                on: Prefs.look-for-updates;
+                clicked => { Backend.set-look-for-updates(!Prefs.look-for-updates); }
+            }
+            HorizontalLayout {
+                padding: 16px;
+                alignment: center;
+                AboutSlint { width: 176px; }
+            }
+        }
+    }
+}

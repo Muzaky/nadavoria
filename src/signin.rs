@@ -19,7 +19,7 @@ use crate::{
 
 /// Google's sign-in for YouTube, which goes on to YouTube Music.
 const START: &str = "https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F";
-const FOLDER: &str = "sign-in";
+pub(crate) const FOLDER: &str = "sign-in";
 
 /// Opens the window and waits for it. The cookies of the account, or `Cancelled` when the user closed it.
 pub fn ask(data: &Path) -> Result<String> {
