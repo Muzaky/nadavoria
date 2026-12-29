@@ -5,13 +5,16 @@
   <img src="assets/logo/svg/nadavoria-horizontal-plum.svg" alt="Nadavoria" height="96">
 </picture>
 
-**A small, native music player for Windows, for YouTube Music and your Spotify library.**
+**A small, native music player for Windows and Android, for YouTube Music and your Spotify library.**
 
 One 15 MB program with no background service and no open port.
 
 <a href="https://github.com/stakova/nadavoria/releases/latest/download/nadavoria-setup.exe"><img src="docs/buttons/installer.svg" alt="Download the installer for Windows" width="280"></a>
 &nbsp;
 <a href="https://github.com/stakova/nadavoria/releases/latest/download/nadavoria.exe"><img src="docs/buttons/portable.svg" alt="Download the portable version for Windows" width="280"></a>
+
+**On a phone:** [download the APK](https://github.com/stakova/nadavoria/releases/latest/download/nadavoria.apk) and read
+[how to install it](#android).
 
 <sub>Always the newest version, for 64-bit Windows 11. Not sure which? Take the installer. ·
 [What's new](https://github.com/stakova/nadavoria/releases/latest)</sub>
@@ -106,8 +109,8 @@ for a newer one every week. If you have yt-dlp on the `PATH`, that one is used a
 ## Android
 
 The same Nadavoria with screens made for a phone, from the same source and with the same version number. It needs
-Android 8.0 or newer on a 64-bit ARM phone. It is new, and **has only been tested on a virtual phone with Android 15**:
-on a real one, playback with the screen off, signing in or headphone buttons may still behave differently.
+Android 8.0 or newer on a 64-bit ARM phone. It is new, and **has been tried on one real phone and a virtual one with
+Android 15 only**: long playback with the screen off or headphone buttons may still behave differently on yours.
 
 - Search, browse, lyrics, endless play and radio, likes and playlists, and your Spotify library, as on Windows.
 - Made for a thumb: swipe the small player sideways for the next song or up to open it, swipe a song to the right to
