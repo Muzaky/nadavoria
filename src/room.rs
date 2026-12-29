@@ -1,8 +1,9 @@
 //! "Listen with friends": where a room is, on whose clock, and what to do about being off. No sound and no
-//! network here. Step 0 of the plan: nothing in the app uses it yet but `nadavoria --room`.
+//! network here: `link` is the connection, `say` what goes over it, `live` the room that is open.
 
 pub mod link;
-pub mod probe;
+pub mod live;
+pub mod say;
 
 use std::collections::VecDeque;
 

@@ -52,6 +52,10 @@ Source: "..\THIRD-PARTY-NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 ; Downloaded by PrepareToInstall. src/fallback.rs looks for it by this name, and renews it.
 Source: "{tmp}\nadavoria-yt-dlp.exe"; DestDir: "{app}"; Flags: external ignoreversion skipifsourcedoesntexist
 
+[Registry]
+; The app writes it, to open invites to a room.
+Root: HKCU; Subkey: "Software\Classes\nadavoria"; Flags: dontcreatekey uninsdeletekey
+
 [UninstallDelete]
 ; One that was carried over from another folder is not in the uninstaller's list.
 Type: files; Name: "{app}\nadavoria-yt-dlp.exe"

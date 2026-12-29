@@ -2,7 +2,7 @@
 // and sections. What Settings and the lyrics show lives elsewhere.
 import { Theme } from "../theme.slint";
 import { Mark } from "../controls.slint";
-import { Backend, Nav, Now, Page, Phase, Phone, Prefs } from "../state.slint";
+import { Backend, Nav, Now, Page, Phase, Phone, Prefs, Together } from "../state.slint";
 import { Glyph, Sign } from "icons.slint";
 import { Art, Choose, Drag, Edge, Pill, Round, RowView } from "rows.slint";
 
@@ -330,6 +330,14 @@ export component PagesView inherits Rectangle {
             width: root.room;
             height: flick.content-height;
 
+            if Page.nav == Nav.home: Round {
+                x: parent.width - self.width + 12px;
+                y: 12px;
+                sign: Sign.people;
+                ink: Together.phase == 4 ? Theme.accent : Theme.text;
+                label: "Listen with friends";
+                clicked => { Together.open = true; }
+            }
             titles := VerticalLayout {
                 x: 0;
                 y: 0;

@@ -13,8 +13,10 @@ use crate::{
     matching::Matcher,
     model::{Filter, Item},
     net::{Http, Origins, usable_proxy},
+    os,
     player::Player,
     resolver::Resolver,
+    room::live::Room,
     skips::Skips,
     spotify::Spotify,
     store::{Paths, Settings, read_json},
@@ -71,7 +73,22 @@ pub fn start(paths: Paths) -> Result<()> {
     let _ = player.finder.set(Box::new(move |t| finder.find(t)));
     let spotify = Spotify::open(&paths.data);
     let settings = settings.into();
-    ui::run(Arc::new(App { player, catalog, cache, account, spotify, matcher, resolver, http, yt, settings, paths }))
+    let room = Room::new(http.clone(), player.clone(), Box::new(ui::player_changed));
+    os::heard::keep_invites(&paths.data);
+    ui::run(Arc::new(App {
+        player,
+        room,
+        catalog,
+        cache,
+        account,
+        spotify,
+        matcher,
+        resolver,
+        http,
+        yt,
+        settings,
+        paths,
+    }))
 }
 
 /// Runs on a phone, whose app has the folder `files` for itself.

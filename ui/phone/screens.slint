@@ -1,7 +1,8 @@
 import { Theme } from "../theme.slint";
+import { RoomContent } from "../room.slint";
 import { SleepChoices } from "../sleep.slint";
 import { Bottom } from "bottom.slint";
-import { Backend, Lists, Nav, Page, Phone } from "../state.slint";
+import { Backend, Lists, Nav, Page, Phone, Together } from "../state.slint";
 import { Frame } from "frame.slint";
 import { ListsSheet } from "lists.slint";
 import { LyricsView } from "lyrics.slint";
@@ -23,12 +24,25 @@ export component Screens inherits Rectangle {
 
     // Closes what lies on top. False when there is only the page.
     public function back() -> bool {
+        if (Together.open) {
+            if (!together.back()) { root.alone(); }
+            return true;
+        }
         if (root.sleeping) { root.sleeping = false; return true; }
         if (Held.open) { Held.open = false; return true; }
         if (Lists.open) { Backend.close-lists(); return true; }
         if (lyrics.back()) { return true; }
         if (Phone.player-open) { Phone.player-open = false; return true; }
         return false;
+    }
+    property <bool> people: Together.open;
+    changed people => {
+        if (root.people) { together.begin(); } else { rest.focus(); }
+        gathered.open = root.people;
+    }
+    function alone() {
+        Together.open = false;
+        Together.shut();
     }
     public function focus-search() { pages.focus-search(); }
 
@@ -57,5 +71,17 @@ export component Screens inherits Rectangle {
         title: "Sleep timer";
         foot: root.foot;
         SleepChoices { chosen => { root.sleeping = false; } }
+    }
+    // Away from a field, so that the on-screen keyboard goes.
+    rest := FocusScope { width: 0px; height: 0px; focus-on-click: false; }
+    gathered := Bottom {
+        title: together.title;
+        foot: root.floor;
+        closed => { root.alone(); }
+        VerticalLayout {
+            padding-left: 20px;
+            padding-right: 20px;
+            together := RoomContent { most: root.height - 480px - root.floor; }
+        }
     }
 }

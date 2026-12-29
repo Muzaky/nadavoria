@@ -286,7 +286,9 @@ impl Ui {
             move || (app.matcher.another(&t), t.title),
             move |ui, (r, title)| match r {
                 Ok(new) => {
-                    ui.app.player.with_queue(|q| q.replace(&old, &new));
+                    if !ui.is_guest() {
+                        ui.app.player.with_queue(|q| q.replace(&old, &new));
+                    }
                     ui.show_rows(true);
                     ui.tell(&format!("“{title}” is another recording now."));
                 }

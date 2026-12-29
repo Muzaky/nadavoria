@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { Backend, Nav, Now, Phone, Prefs, Sleep } from "../state.slint";
+import { Backend, Nav, Now, Phone, Prefs, Sleep, Together } from "../state.slint";
 import { Cover, Mark, Swap } from "../controls.slint";
 import { Glyph, Sign } from "icons.slint";
 
@@ -118,7 +118,7 @@ component Progress inherits Rectangle {
         font-weight: 700;
     }
     touch := TouchArea {
-        enabled: Now.duration > 0;
+        enabled: Now.duration > 0 && !Together.bound;
         function at() -> float { clamp(self.mouse-x / root.width, 0, 1) }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down { root.held = self.at(); }
@@ -133,6 +133,8 @@ export component PlayerView inherits Rectangle {
     in property <length> head;
     in property <length> foot;
     callback sleep();
+    // In somebody else's room.
+    property <string> theirs: Together.host + " picks the music";
 
     property <bool> wide: root.width > root.height;
     property <bool> short: root.height < 700px;
@@ -221,16 +223,17 @@ export component PlayerView inherits Rectangle {
             if Now.any && !root.tight: HorizontalLayout {
                 x: root.cx + (root.cw - self.width) / 2;
                 y: root.head + 4px;
-                width: self.preferred-width;
+                width: min(self.preferred-width, root.cw - 112px);
                 height: 48px;
                 spacing: 6px;
-                Mark { spotify: Now.spotify; size: 14px; }
+                if Together.with == "": Mark { spotify: Now.spotify; size: 14px; }
                 Text {
-                    text: Now.spotify ? "From Spotify" : "From YouTube";
-                    color: Theme.dim;
+                    text: Together.phase == 4 && Now.message != "" ? Now.message : Together.lost ? "Reconnecting…" : Together.with != "" ? Together.with : Now.spotify ? "From Spotify" : "From YouTube";
+                    color: Together.with != "" ? Theme.accent : Theme.dim;
                     font-size: 12px;
                     font-weight: 600;
                     vertical-alignment: center;
+                    overflow: elide;
                     accessible-role: none;
                 }
             }
@@ -334,7 +337,8 @@ export component PlayerView inherits Rectangle {
                 sign: Sign.shuffle;
                 ink: Now.shuffle ? Theme.accent : Theme.dim;
                 dot: Now.shuffle;
-                label: Now.shuffle ? "Shuffle is on" : "Shuffle is off";
+                glyph-opacity: Together.guest ? 0.35 : 1;
+                label: Together.guest ? root.theirs : Now.shuffle ? "Shuffle is on" : "Shuffle is off";
                 clicked => { Backend.shuffle(); }
             }
             Tap {
@@ -343,7 +347,8 @@ export component PlayerView inherits Rectangle {
                 y: root.transport-y + 12px;
                 sign: Sign.previous;
                 size: 32px;
-                label: "Previous";
+                glyph-opacity: Together.bound ? 0.35 : 1;
+                label: Together.bound ? root.theirs : "Previous";
                 clicked => { Backend.previous(); }
             }
             Tap {
@@ -365,7 +370,8 @@ export component PlayerView inherits Rectangle {
                 y: root.transport-y + 12px;
                 sign: Sign.next;
                 size: 32px;
-                label: "Next";
+                glyph-opacity: Together.bound ? 0.35 : 1;
+                label: Together.bound ? root.theirs : "Next";
                 clicked => { Backend.next(); }
             }
             Tap {
@@ -374,12 +380,13 @@ export component PlayerView inherits Rectangle {
                 sign: Now.repeat == 2 ? Sign.repeat-one : Sign.repeat;
                 ink: Now.repeat != 0 ? Theme.accent : Theme.dim;
                 dot: Now.repeat != 0;
-                label: Now.repeat == 2 ? "Repeating one" : Now.repeat == 1 ? "Repeating all" : "Repeat is off";
+                glyph-opacity: Together.guest ? 0.35 : 1;
+                label: Together.guest ? root.theirs : Now.repeat == 2 ? "Repeating one" : Now.repeat == 1 ? "Repeating all" : "Repeat is off";
                 clicked => { Backend.repeat(); }
             }
 
             // What else there is, evenly from edge to edge. Each stands in the middle of its place.
-            property <length> step: (root.cw - 24px) / (Prefs.signed-in && Now.any ? 3 : 2);
+            property <length> step: (root.cw - 24px) / (Prefs.signed-in && Now.any ? 4 : 3);
             Tap {
                 x: root.cx - 12px;
                 y: root.extras-y;
@@ -400,7 +407,16 @@ export component PlayerView inherits Rectangle {
                 }
             }
             Tap {
-                x: root.cx + 12px + 2 * parent.step - self.width / 2
+                x: root.cx - 12px + 2 * parent.step;
+                y: root.extras-y;
+                sign: Sign.people;
+                ink: Together.phase == 4 ? Theme.accent : Theme.dim;
+                dot: Together.phase == 4;
+                label: Together.phase == 4 ? "Listening together, " + Together.count + (Together.count == 1 ? " person" : " people") : "Listen with friends";
+                clicked => { Together.open = true; }
+            }
+            Tap {
+                x: root.cx + 12px + 3 * parent.step - self.width / 2
                     // The last place ends at the edge: a long note must not stick out over it.
                     - (Prefs.signed-in && Now.any ? 0px : (self.width - 48px) / 2);
                 y: root.extras-y;

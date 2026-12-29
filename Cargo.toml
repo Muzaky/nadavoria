@@ -25,13 +25,13 @@ svgtypes = "0.16"
 flate2 = "1"
 # A room of "Listen with friends"; TLS is ureq's.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+# Its encryption, between the apps: Noise.
+snow = { version = "0.10.3", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-sha2", "use-getrandom"] }
 unicode-normalization = "0.1"
 
 [features]
 # The phone's interface in a window of the desktop, to look at it.
 phone = []
-# `room <code>` and `room open` in the search box, to measure a room on a phone (scripts/android.py --room).
-room-test = []
 
 [target.'cfg(windows)'.dependencies]
 slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "accessibility", "system-tray", "raw-window-handle-06"] }

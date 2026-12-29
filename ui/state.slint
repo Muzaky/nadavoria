@@ -19,6 +19,9 @@ export struct Row {
     album: string,
     time: string,
     thumb: string,
+    // The friend who added it, and whether that is this one.
+    by: string,
+    mine: bool,
     explicit: bool,
     // From there, and not from YouTube.
     spotify: bool,
@@ -242,6 +245,54 @@ export global Sleep {
     in property <string> left;
     // Minutes; 0 switches it off, -1 is the end of the song.
     callback set(int);
+}
+
+export struct Listener { n: int, name: string, initial: string, how: string, me: bool, joined: bool }
+
+// The room of "Listen with friends".
+export global Together {
+    // 0 none, 1 one is being opened, 2 one is being looked for, 3 it is found, 4 this one is in it.
+    in property <int> phase;
+    // It is this one's room.
+    in property <bool> leads;
+    // It is somebody else's, and then whether only that one skips and seeks.
+    in property <bool> guest;
+    in property <bool> bound;
+    in property <bool> free;
+    in property <string> host;
+    // As people write it, and the link with it.
+    in property <string> code;
+    in property <string> invite;
+    in property <[Listener]> people;
+    in property <int> count;
+    // "With Rafi and 2 others"; empty without a room.
+    in property <string> with;
+    // What plays there, before joining.
+    in property <string> title;
+    in property <string> artist;
+    in property <string> thumb;
+    // Why there is no room, and whether that is because the app is too old.
+    in property <string> trouble;
+    in property <bool> old;
+    in property <bool> lost;
+    // The songs added last can be taken back.
+    in property <bool> can-undo;
+    // This one's name there, and the one that is being typed.
+    in property <string> name;
+    in-out property <string> typed;
+    // The panel shows.
+    in-out property <bool> open;
+    callback start();
+    // Looks for a room as soon as the code is whole.
+    callback look(string);
+    callback join();
+    callback leave();
+    // The panel was closed, or went back.
+    callback shut();
+    callback set-free(bool);
+    callback remove(int);
+    callback share();
+    callback undo();
 }
 
 // What only a phone has.

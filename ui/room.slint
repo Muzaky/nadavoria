@@ -1,0 +1,474 @@
+// "Listen with friends": opening a room, joining one, and who is there. A sheet on a phone, a popup on Windows.
+import { Theme } from "theme.slint";
+import { Button, Cover, Edge, Field, Hint, Ring, Switch } from "controls.slint";
+import { Glyph, Sign } from "phone/icons.slint";
+import { Backend, Listener, Nav, Phone, Together } from "state.slint";
+
+component Said inherits Text {
+    color: Theme.dim;
+    font-size: Theme.small-size;
+    wrap: word-wrap;
+    accessible-role: text;
+}
+
+component Cross inherits Rectangle {
+    in property <string> label;
+    in property <length> side: 32px;
+    callback clicked;
+    width: root.side;
+    height: root.side;
+    border-radius: min(self.height / 2, Theme.corner-radius);
+    background: touch.pressed ? Theme.pressed : touch.has-hover ? Theme.hover : Theme.hover.with-alpha(0);
+    animate background { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+        touch := TouchArea { clicked => { root.clicked(); } }
+    }
+    Glyph { x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; sign: Sign.close; ink: touch.has-hover ? Theme.text : Theme.dim; size: root.side > 40px ? 20px : 16px; }
+    Hint { on: touch.has-hover && !touch.pressed; text: root.label; }
+    Ring { on: scope.has-focus; radius: root.border-radius; }
+}
+
+// What friends call this one. Once it is known it is only told, and can be changed.
+component YourName inherits VerticalLayout {
+    in property <bool> compact;
+    // Rises when a name is missing.
+    in property <int> wanted;
+    callback accepted();
+    property <bool> changes;
+    if Together.name != "" && !root.changes: HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: "Friends see you as " + Together.name + ".";
+            color: Theme.dim;
+            font-size: Theme.small-size;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Button {
+            horizontal-stretch: 0;
+            height: root.compact ? 32px : 48px;
+            text: "Change";
+            clicked => {
+                Together.typed = Together.name;
+                root.changes = true;
+            }
+        }
+    }
+    if Together.name == "" || root.changes: VerticalLayout {
+        spacing: 6px;
+        Text {
+            text: root.wanted > 0 && Together.typed.is-empty ? "What should your friends call you?" : "Your name";
+            color: root.wanted > 0 && Together.typed.is-empty ? Theme.accent : Theme.dim;
+            font-size: Theme.small-size;
+            font-weight: 600;
+        }
+        field := Field {
+            height: root.compact ? 42px : 48px;
+            background: Theme.text.with-alpha(0.08);
+            label: "Your name";
+            placeholder: "As your friends know you";
+            property <string> now: self.whole;
+            changed now => { Together.typed = self.now; }
+            property <int> wanted: root.wanted;
+            changed wanted => { self.take-focus(); }
+            // A phone's keyboard would hide what this is about.
+            init => {
+                self.text = Together.typed;
+                if (root.compact || root.changes) { self.take-focus(); }
+            }
+            accepted => { root.accepted(); }
+        }
+    }
+}
+
+component Friend inherits Rectangle {
+    in property <Listener> who;
+    in property <bool> compact;
+    // The host is asked whether this one shall go.
+    in property <bool> asked;
+    callback ask(bool);
+    height: root.compact ? 44px : 56px;
+    accessible-role: list-item;
+    accessible-label: root.who.name + ", " + root.who.how;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: min(16px, Theme.corner-radius);
+                background: root.who.joined ? Theme.accent.with-alpha(0.2) : Theme.text.with-alpha(0.08);
+                animate background { duration: Theme.place; }
+                Text {
+                    text: root.who.initial;
+                    color: root.who.joined ? Theme.accent : Theme.dim;
+                    animate color { duration: Theme.place; }
+                    font-size: Theme.text-size;
+                    font-weight: 700;
+                    accessible-role: none;
+                }
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.who.name + (root.who.me ? " (you)" : "");
+            color: Theme.text;
+            font-size: Theme.text-size;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            accessible-role: none;
+        }
+        if !root.asked: Text {
+            text: root.who.how;
+            color: Theme.dim;
+            font-size: Theme.small-size;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+        if root.asked: VerticalLayout {
+            alignment: center;
+            Button {
+                height: root.compact ? 32px : 48px;
+                text: "Remove";
+                clicked => {
+                    root.ask(false);
+                    Together.remove(root.who.n);
+                }
+            }
+        }
+        if Together.leads && !root.who.me: VerticalLayout {
+            alignment: center;
+            Cross {
+                side: root.compact ? 32px : 48px;
+                label: root.asked ? "Keep " + root.who.name : "Remove " + root.who.name + "…";
+                clicked => { root.ask(!root.asked); }
+            }
+        }
+    }
+}
+
+export component RoomContent inherits VerticalLayout {
+    in property <bool> compact;
+    // Room for the list of people on a low screen.
+    in property <length> most: 100000px;
+    out property <string> title: self.page == 3 ? "Listening together" : self.page == 2 ? "Join " + Together.host + "?"
+        : self.page == 1 ? "Join with a code" : "Listen with friends";
+    // The first panel, the code, what was found, and the room.
+    property <int> page: Together.phase == 4 ? 3 : Together.phase == 3 ? 2 : self.enters || Together.phase == 2 ? 1 : 0;
+    property <bool> enters;
+    property <int> phase: Together.phase;
+    property <int> wanted;
+    // The one that the host may put out.
+    property <int> asked: -1;
+    property <bool> copied;
+    property <length> tall: self.compact ? 40px : 48px;
+    property <bool> cut;
+    property <float> mix: 1;
+    animate mix { duration: root.cut ? 0ms : Theme.place; easing: ease-out; }
+
+    // A new panel comes in softly, and nothing of the last one keeps the keyboard.
+    changed page => {
+        root.cut = true;
+        root.mix = 0;
+        root.cut = false;
+        root.mix = 1;
+        root.asked = -1;
+        root.wanted = 0;
+        if (root.page != 1) { rest.focus(); }
+    }
+    changed phase => {
+        if (root.phase == 2) { root.enters = true; }
+        if (root.phase == 4) { root.enters = false; }
+    }
+    init => { root.enters = Together.phase == 2; }
+    public function begin() {
+        root.enters = Together.phase == 2;
+        root.asked = -1;
+        root.wanted = 0;
+        root.copied = false;
+    }
+    // Back to the first panel. `false` when that is where it is, or there is a room.
+    public function back() -> bool {
+        if (root.page == 0 || root.page == 3) { return false; }
+        root.enters = false;
+        Together.shut();
+        return true;
+    }
+    function named() -> bool {
+        if (Together.name == "" && Together.typed.is-empty) {
+            root.wanted += 1;
+            return false;
+        }
+        return true;
+    }
+
+    opacity: root.mix;
+    rest := FocusScope { width: 0px; height: 0px; focus-on-click: false; focus-on-tab-navigation: false; }
+
+    if root.page == 0: VerticalLayout {
+        spacing: 14px;
+        Said { text: "Your friends hear what you play, at the same moment. Each needs Nadavoria."; }
+        YourName {
+            compact: root.compact;
+            wanted: root.wanted;
+            accepted => { start.go(); }
+        }
+        if Together.trouble != "": Said { text: Together.trouble; color: Theme.error; }
+        start := Button {
+            height: root.tall;
+            primary: true;
+            text: Together.phase == 1 ? "Starting…" : "Start a room";
+            enabled: Together.phase != 1;
+            function go() { if (self.enabled && root.named()) { Together.start(); } }
+            clicked => { self.go(); }
+        }
+        Button {
+            height: root.tall;
+            text: "Join with a code";
+            enabled: Together.phase != 1;
+            clicked => { root.enters = true; }
+        }
+    }
+
+    if root.page == 1: VerticalLayout {
+        spacing: 14px;
+        Said { text: "Type or paste the code from your friend’s invite."; }
+        Field {
+            height: root.compact ? 46px : 52px;
+            background: Theme.text.with-alpha(0.08);
+            label: "Code of the room";
+            placeholder: "K7P-2MX";
+            init => {
+                self.text = Together.phase == 2 ? Together.code : "";
+                self.take-focus();
+            }
+            // With the last letter it looks by itself.
+            property <string> now: self.whole;
+            changed now => { Together.look(self.now); }
+            accepted(t) => { Together.look(t); }
+        }
+        Said {
+            text: Together.phase == 2 ? "Looking…" : Together.trouble;
+            color: Together.phase == 2 ? Theme.dim : Theme.error;
+            // It has its place, so that nothing jumps.
+            min-height: Theme.small-size * 1.4;
+        }
+        if Together.old: Button {
+            height: root.tall;
+            primary: true;
+            text: "Update Nadavoria";
+            clicked => {
+                Together.open = false;
+                Phone.player-open = false;
+                Backend.go(Nav.settings);
+                Backend.look-for-update();
+            }
+        }
+        Button { height: root.tall; text: "Back"; clicked => { root.back(); } }
+    }
+
+    if root.page == 2: VerticalLayout {
+        spacing: 14px;
+        HorizontalLayout {
+            spacing: 14px;
+            Cover {
+                width: 64px;
+                height: 64px;
+                url: Together.thumb;
+                icon: root.compact ? "\u{EC4F}" : "";
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: Together.title != "" ? Together.title : "Nothing plays yet";
+                    color: Theme.text;
+                    font-size: Theme.text-size;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if Together.artist != "": Text { text: Together.artist; color: Theme.dim; font-size: Theme.small-size; overflow: elide; }
+                Text { text: Together.count == 1 ? "1 person is here" : Together.count + " people are here"; color: Theme.dim; font-size: Theme.small-size; overflow: elide; }
+            }
+        }
+        YourName {
+            compact: root.compact;
+            wanted: root.wanted;
+            accepted => { join.go(); }
+        }
+        Said { text: "Your own music waits until you leave."; }
+        join := Button {
+            height: root.tall;
+            primary: true;
+            text: "Join";
+            function go() { if (root.named()) { Together.join(); } }
+            clicked => { self.go(); }
+        }
+        Button {
+            height: root.tall;
+            text: "Not now";
+            clicked => {
+                root.back();
+                Together.open = false;
+            }
+        }
+    }
+
+    if root.page == 3: VerticalLayout {
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: Together.code;
+                color: Theme.text;
+                font-size: Theme.title-size * 0.9;
+                font-weight: 700;
+                letter-spacing: 3px;
+                horizontal-alignment: center;
+                accessible-role: text;
+                accessible-label: "The room’s code is " + Together.code;
+            }
+            if Together.lost: Said { text: "Reconnecting… The music plays on."; horizontal-alignment: center; color: Theme.accent; }
+            Rectangle {
+                height: root.tall;
+                Button {
+                    width: 100%;
+                    height: 100%;
+                    primary: Together.count <= 1;
+                    text: root.copied ? "Copied" : root.compact ? "Copy invite" : "Share invite";
+                    clicked => {
+                        if (root.compact) {
+                            invite.select-all();
+                            invite.copy();
+                            root.copied = true;
+                        } else {
+                            Together.share();
+                        }
+                    }
+                }
+                invite := TextInput { visible: false; width: 0px; height: 0px; text: Together.invite; accessible-role: none; }
+            }
+            Timer { interval: 2s; running: root.copied; triggered => { root.copied = false; } }
+        }
+        Flickable {
+            property <length> line: root.compact ? 44px : 56px;
+            height: min(min(Together.people.length, 6) * self.line, max(root.most, self.line));
+            animate height { duration: Theme.travel; easing: ease-out; }
+            content-height: Together.people.length * self.line;
+            VerticalLayout {
+                alignment: start;
+                for one in Together.people: Friend {
+                    who: one;
+                    compact: root.compact;
+                    asked: root.asked == one.n;
+                    ask(on) => { root.asked = on ? one.n : -1; }
+                }
+            }
+        }
+        if Together.leads && Together.count <= 1: Said { text: "Send the invite. Friends appear here when they join."; }
+        if Together.leads: Switch {
+            min-height: root.tall;
+            text: "Friends can skip and seek";
+            note: "They can always add songs.";
+            on: Together.free;
+            clicked => { Together.set-free(!Together.free); }
+        }
+        if !Together.leads: Said {
+            text: (Together.free ? "You can skip and seek for everyone. " : Together.host + " picks the music. ")
+                + "Play a song to add it for everyone. Pausing pauses only you.";
+        }
+        Button { height: root.tall; text: Together.leads ? "End room" : "Leave"; clicked => { Together.leave(); } }
+    }
+}
+
+// The popup of the Windows app, above the middle of what opened it.
+export component RoomMenu inherits Rectangle {
+    in property <Point> anchor;
+    callback closed();
+    property <bool> there;
+    property <float> out: self.there ? 1 : 0;
+    animate out { duration: Theme.place; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    // The keyboard is in it as long as it is there.
+    public function take-keys() { scope.focus(); }
+    init => {
+        if (Together.name != "" || Together.phase != 0) { scope.focus(); }
+        root.there = true;
+    }
+    TouchArea {
+        clicked => { root.closed(); }
+        scroll-event => { accept }
+    }
+    panel := Rectangle {
+        x: clamp(root.anchor.x - self.width / 2, 12px, root.width - self.width - 12px);
+        y: max(8px, root.anchor.y - self.height) + (Theme.still ? 0px : (1 - root.out) * 16px);
+        width: min(root.width - 24px, max(320px, Theme.text-size * 23));
+        height: min(root.anchor.y - 8px, inside.preferred-height);
+        animate height { duration: Theme.travel; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+        opacity: root.out;
+        border-radius: min(20px, Theme.corner-radius);
+        background: Theme.raised;
+        drop-shadow-blur: 32px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.shadow;
+        accessible-role: groupbox;
+        accessible-label: content.title;
+        if Theme.pixel: Edge { }
+        TouchArea { scroll-event => { accept } }
+        scope := FocusScope {
+            focus-on-click: false;
+            // The keyboard stays in here, and no key means what it does elsewhere.
+            key-pressed(e) => {
+                if (e.text == Key.Backtab && self.has-focus) { return accept; }
+                if (e.text == Key.Backtab || e.text == Key.Tab) { return reject; }
+                if (e.text == Key.Escape && !content.back()) { root.closed(); }
+                accept
+            }
+            Rectangle {
+                clip: true;
+                inside := VerticalLayout {
+                    y: 0;
+                    height: self.preferred-height;
+                    padding: 20px;
+                    padding-top: 16px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        Text {
+                            horizontal-stretch: 1;
+                            text: content.title;
+                            color: Theme.text;
+                            font-size: Theme.text-size * 1.2;
+                            font-family: Theme.title-font;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Cross { label: "Close"; clicked => { root.closed(); } }
+                    }
+                    content := RoomContent {
+                        compact: true;
+                        most: root.anchor.y - 330px;
+                    }
+                }
+            }
+            // Behind the last one it begins again.
+            FocusScope {
+                focus-on-click: false;
+                width: 0px;
+                height: 0px;
+                changed has-focus => { if (self.has-focus) { scope.focus(); } }
+            }
+        }
+    }
+}

@@ -13,6 +13,7 @@ mod marks;
 mod mine;
 pub mod offline;
 pub(crate) mod pixel;
+mod room;
 pub mod scene;
 #[cfg(windows)]
 pub mod shell;
@@ -54,6 +55,7 @@ use crate::{
     queue::Repeat,
     resolver::Resolver,
     romaji::{self, Reader},
+    room::live::Room,
     shop,
     spotify::{self, Spotify, is_theirs},
     store::{Paths, Settings, Shows, write_json},
@@ -111,6 +113,7 @@ const NO_WORDS: &str = "No lyrics for this track.";
 
 pub struct App {
     pub player: Arc<Player>,
+    pub room: Arc<Room>,
     pub catalog: Catalog,
     pub cache: Arc<Cache>,
     pub account: Arc<Account>,
@@ -253,6 +256,7 @@ struct Ui {
     homes: RefCell<theirs::Homes>,
     /// The queue that songs were asked for last, and when to ask again if that failed.
     radio: RefCell<(u64, Option<Instant>)>,
+    together: room::Shown,
     /// The song that a playlist is being chosen for.
     putting: RefCell<Option<Track>>,
     /// Lyrics of the last tracks, newest last; none for a track without.
@@ -391,6 +395,7 @@ fn follow(app: &Arc<App>, t: &Track) -> Result<()> {
 /// Brings the window back from the tray, from any thread.
 pub fn show_window() {
     later(|ui| ui.show());
+    os::heard::look_for_invite();
 }
 
 /// Shows the window until the user quits.
@@ -448,6 +453,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         likes: RefCell::default(),
         homes: RefCell::default(),
         radio: RefCell::new((u64::MAX, None)),
+        together: Default::default(),
         putting: RefCell::default(),
         words: RefCell::default(),
         words_of: RefCell::default(),
@@ -498,6 +504,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
     let r = slint::run_event_loop_until_quit().map_err(broken);
     let _ = ui.window.hide();
     UI.set(None);
+    ui.app.room.quit();
     if let Err(e) = write_json(&ui.app.paths.state(), &ui.app.player.saved()) {
         log::line(&format!("state not saved: {e}"));
     }
@@ -851,6 +858,7 @@ impl Ui {
         on!(on_row_focused, |ui, y| ui.focused.set((y >= 0.0).then_some(y)));
         self.connect_outside();
         self.connect_offline();
+        self.connect_room();
         b.on_time(|s| format_time(s as f64).into());
         let me = Rc::downgrade(self);
         b.on_mark(move |spotify, side| {
@@ -1258,10 +1266,6 @@ impl Ui {
     }
 
     fn search(self: &Rc<Self>, query: &str) {
-        #[cfg(feature = "room-test")]
-        if crate::room::probe::typed(query, &self.app.player, &self.app.paths.cache) {
-            return;
-        }
         let asks = self.views.borrow_mut().asks(query);
         if asks {
             self.load();
@@ -1629,6 +1633,8 @@ impl Ui {
                     album: t.album.as_str().into(),
                     time: time.into(),
                     thumb: t.thumb.as_str().into(),
+                    by: t.by.as_str().into(),
+                    mine: self.is_mine(t),
                     explicit: t.explicit,
                     spotify: !t.spotify.is_empty(),
                     saved,
@@ -1692,6 +1698,12 @@ impl Ui {
             return self.matched(track, move |ui, t| ui.act_on(what, t));
         }
         let player = &self.app.player;
+        // In somebody's room it is one more song for everyone.
+        if self.is_guest() && matches!(what, Do::PlayNext | Do::Append)
+            || self.is_guest() && what == Do::Play && !in_queue
+        {
+            return player.share(vec![track]);
+        }
         match what {
             Do::Play if in_queue => player.jump(index),
             // The other results are not what somebody searched for: songs like this one follow.
@@ -1710,6 +1722,7 @@ impl Ui {
                 player.with_queue(|q| q.append(vec![track]));
                 self.tell(&told);
             }
+            Do::Remove if self.take_back(&track) => {}
             Do::Remove => player.with_queue(|q| q.remove(index)),
             Do::Artist => track.artist_id.into_iter().for_each(|id| self.go(Place::Page(CardKind::Artist, id))),
             Do::Album => track.album_id.into_iter().for_each(|id| self.go(Place::Page(CardKind::Album, id))),
@@ -1749,6 +1762,9 @@ impl Ui {
     fn start_radio(self: &Rc<Self>, t: Track) {
         let player = &self.app.player;
         let now = player.snapshot();
+        if now.guest.is_some() {
+            return player.share(vec![t]);
+        }
         if now.playing && now.track.is_some_and(|n| n.video_id == t.video_id) {
             player.with_queue(|q| q.set(vec![t.clone()], 0));
         } else {
@@ -1761,7 +1777,11 @@ impl Ui {
 
     /// Gets songs like the last of the queue while that plays.
     fn keep_going(self: &Rc<Self>, s: &Snapshot) {
-        let Some(t) = s.track.as_ref().filter(|t| s.last && s.playing && !s.live && !t.unmatched()) else { return };
+        let Some(t) =
+            s.track.as_ref().filter(|t| s.last && s.playing && !s.live && !t.unmatched() && s.guest.is_none())
+        else {
+            return;
+        };
         let asked = matches!(&*self.radio.borrow(), (version, again) if *version == s.queue_version
             && again.is_none_or(|at| Instant::now() < at));
         if !asked && self.app.settings.lock().unwrap().endless {
@@ -1801,6 +1821,9 @@ impl Ui {
             self.views.borrow().now().blocks.iter().flat_map(|b| b.tracks().iter().cloned()).collect();
         if tracks.is_empty() {
             return;
+        }
+        if self.is_guest() {
+            return self.app.player.play_all(tracks, 0);
         }
         if shuffled {
             let mut r = [0; 4];
@@ -2546,6 +2569,7 @@ impl Ui {
             self.told.set((s.position_s, Instant::now()));
         }
         self.keep_going(&s);
+        self.show_room(&s);
         self.keep_pace(&s);
         self.paint();
         self.show_outside(&s);

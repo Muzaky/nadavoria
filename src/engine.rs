@@ -955,11 +955,6 @@ impl Work {
 
 /// The default sound card, whichever that is at the time.
 pub fn cpal_output() -> OutputFactory {
-    card(None)
-}
-
-/// With `side`, both channels go to that one: two copies on one computer can then be told apart in a recording.
-pub fn card(side: Option<usize>) -> OutputFactory {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     struct Card {
@@ -1000,12 +995,6 @@ pub fn card(side: Option<usize>) -> OutputFactory {
                 move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
                     let t = info.timestamp();
                     tap.fill(out, t.playback.duration_since(t.callback));
-                    if let Some(side) = side {
-                        out.as_chunks_mut::<2>().0.iter_mut().for_each(|f| {
-                            let both = (f[0] + f[1]) / 2.0;
-                            (f[side], f[1 - side]) = (both, 0.0);
-                        });
-                    }
                 },
                 move |e| {
                     log::line(&format!("sound output: {e}"));
@@ -1058,6 +1047,10 @@ pub mod fake {
 
     /// A sound card that plays 20 times too fast.
     pub fn output(c: Arc<Card>) -> OutputFactory {
+        output_at(c, 20.0)
+    }
+
+    pub fn output_at(c: Arc<Card>, speed: f64) -> OutputFactory {
         Box::new(move |rate, ring, shared| {
             c.rates.lock().unwrap().push(rate);
             if c.refuse.load(Relaxed) > 0 {
@@ -1072,7 +1065,7 @@ pub mod fake {
                 let mut last = Instant::now();
                 while !g.load(Relaxed) {
                     std::thread::sleep(Duration::from_millis(2));
-                    let n = (last.elapsed().as_secs_f64() * 20.0 * rate as f64) as usize;
+                    let n = (last.elapsed().as_secs_f64() * speed * rate as f64) as usize;
                     last = Instant::now();
                     if card.paused.load(Relaxed) || sh.failed.load(Relaxed) {
                         continue;

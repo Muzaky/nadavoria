@@ -37,6 +37,11 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut sys::JavaVM, _: *mut c_void) -
                 NativeMethod::from_raw_parts(jni_str!("action"), jni_str!("(IJ)V"), action as *mut c_void),
                 NativeMethod::from_raw_parts(jni_str!("network"), jni_str!("(ZZ)V"), network as *mut c_void),
                 NativeMethod::from_raw_parts(
+                    jni_str!("invited"),
+                    jni_str!("(Ljava/lang/String;)V"),
+                    invited as *mut c_void,
+                ),
+                NativeMethod::from_raw_parts(
                     jni_str!("signedIn"),
                     jni_str!("(ILjava/lang/String;)V"),
                     signed_in as *mut c_void,
@@ -59,6 +64,14 @@ extern "system" fn action(_: *mut sys::JNIEnv, _: sys::jclass, what: sys::jint, 
 
 extern "system" fn network(_: *mut sys::JNIEnv, _: sys::jclass, online: sys::jboolean, metered: sys::jboolean) {
     let _ = catch_unwind(|| heard::set_network(online, metered));
+}
+
+extern "system" fn invited<'local>(mut env: EnvUnowned<'local>, _: JClass<'local>, link: JString<'local>) {
+    env.with_env(|env| -> Result<()> {
+        heard::set_invite(&link.try_to_string(env)?);
+        Ok(())
+    })
+    .resolve::<LogErrorAndDefault>();
 }
 
 /// Who waits for a sign-in, and for which site.
@@ -164,6 +177,11 @@ fn text(name: &'static jni::strings::JNIStr, value: &str) -> Option<()> {
 /// Shows a page in the program that is for it.
 pub fn open(what: &str) -> std::io::Result<()> {
     text(jni_str!("open"), what).ok_or_else(|| std::io::Error::other("Android did not take it."))
+}
+
+/// Lets the user choose whom to send it to.
+pub fn share(what: &str) {
+    text(jni_str!("share"), what);
 }
 
 /// Hands a downloaded update to Android, which asks the user itself.

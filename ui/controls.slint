@@ -450,6 +450,8 @@ export component Toggle inherits Rectangle {
 
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
+    // With the word that a phone's keyboard still keeps to itself.
+    out property <string> whole: input.text + input.preedit-text;
     out property <bool> focused: input.has-focus;
     in property <string> placeholder;
     in property <string> label: root.placeholder;
@@ -490,13 +492,14 @@ export component Field inherits Rectangle {
             wrap: root.multi-line ? char-wrap : no-wrap;
             vertical-alignment: root.multi-line ? top : center;
             color: Theme.text;
-            selection-background-color: Theme.accent;
-            selection-foreground-color: Theme.on-accent;
+            // Slint would show the word in progress as selected.
+            selection-background-color: self.preedit-text == "" ? Theme.accent : transparent;
+            selection-foreground-color: self.preedit-text == "" ? Theme.on-accent : Theme.text;
             font-size: Theme.text-size;
             accessible-role: text-input;
             accessible-label: root.label;
             accessible-placeholder-text: root.placeholder;
-            accepted => { root.accepted(self.text); }
+            accepted => { root.accepted(root.whole); }
             edited => { root.edited(self.text); }
         }
     }

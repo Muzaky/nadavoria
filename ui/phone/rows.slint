@@ -1,7 +1,7 @@
 // What the phone's pages list: songs, headings, cards and strips, where and as high as `Page.rows` says.
 import { Theme } from "../theme.slint";
 import { Mark } from "../controls.slint";
-import { Backend, CardData, Do, Nav, Now, Page, Phone, Row, RowKind, Saved } from "../state.slint";
+import { Backend, CardData, Do, Nav, Now, Page, Phone, Row, RowKind, Saved, Together } from "../state.slint";
 import { Glyph, Sign } from "icons.slint";
 import { Held } from "menu.slint";
 
@@ -289,7 +289,7 @@ component TrackRow inherits Rectangle {
                         Text {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            text: root.data.saved == Saved.failed ? "Not downloaded" : root.data.artist;
+                            text: root.data.saved == Saved.failed ? "Not downloaded" : root.data.artist + (root.data.by == "" ? "" : " · Added by " + (root.data.mine ? "you" : root.data.by));
                             color: root.data.saved == Saved.failed ? Theme.error : Theme.dim;
                             font-size: Theme.small-size;
                             overflow: elide;

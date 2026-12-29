@@ -102,6 +102,8 @@ mod tests {
             last: true,
             queue_version: 0,
             sleep: Sleep::Off,
+            brief: false,
+            guest: None,
         }
     }
 

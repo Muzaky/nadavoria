@@ -26,7 +26,7 @@ public final class MainActivity extends NativeActivity {
     protected void onCreate(Bundle saved) {
         if (ran) {
             // android_main cannot run twice in a process: another process starts us in a new one.
-            startActivity(new Intent(this, Restart.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            startActivity(new Intent(this, Restart.class).setData(getIntent().getData()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             Process.killProcess(Process.myPid());
             return;
         }
@@ -35,6 +35,10 @@ public final class MainActivity extends NativeActivity {
         Bridge.app = getApplicationContext();
         Bridge.activity = this;
         PlayService.clearStale(this);
+        // From the list of recent apps an invite would come a second time.
+        if (saved == null && (getIntent().getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            invited(getIntent());
+        }
         super.onCreate(saved);
 
         Window w = getWindow();
@@ -52,6 +56,18 @@ public final class MainActivity extends NativeActivity {
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
         Bridge.watchNetwork();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        invited(intent);
+    }
+
+    private static void invited(Intent intent) {
+        if (intent.getData() != null) {
+            Bridge.invited(intent.getData().toString());
+        }
     }
 
     void askToNotify() {
@@ -77,7 +93,7 @@ public final class MainActivity extends NativeActivity {
         @Override
         protected void onCreate(Bundle saved) {
             super.onCreate(saved);
-            startActivity(new Intent(this, MainActivity.class)
+            startActivity(new Intent(this, MainActivity.class).setData(getIntent().getData())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             finish();
             Process.killProcess(Process.myPid());

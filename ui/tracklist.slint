@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { Button, Cover, Icon, IconButton, Mark, Ring, Title } from "controls.slint";
-import { Backend, Do, Nav, Now, Page, Prefs, Row, RowKind, Saved, CardData } from "state.slint";
+import { Backend, Do, Nav, Now, Page, Prefs, Row, RowKind, Saved, CardData, Together } from "state.slint";
 
 global Last {
     // When a row was told to play, so that a double click does not pause what it began.
@@ -44,10 +44,11 @@ component TrackRow inherits Rectangle {
     }
     menu := ContextMenuArea {
         Menu {
-            MenuItem { title: "Play next"; activated => { root.do(Do.play-next); } }
-            MenuItem { title: "Add to queue"; activated => { root.do(Do.append); } }
-            MenuItem { title: "Start radio"; activated => { root.do(Do.radio); } }
-            if root.in-queue: MenuItem { title: "Remove from queue"; activated => { root.do(Do.remove); } }
+            if Together.guest: MenuItem { title: "Add for everyone"; activated => { root.do(Do.append); } }
+            if !Together.guest: MenuItem { title: "Play next"; activated => { root.do(Do.play-next); } }
+            if !Together.guest: MenuItem { title: "Add to queue"; activated => { root.do(Do.append); } }
+            if !Together.guest: MenuItem { title: "Start radio"; activated => { root.do(Do.radio); } }
+            if root.in-queue && (!Together.guest || root.data.mine): MenuItem { title: "Remove from queue"; activated => { root.do(Do.remove); } }
             if Prefs.signed-in && !root.data.heart: MenuItem { title: "Add to liked songs"; activated => { root.do(Do.like); } }
             if Prefs.signed-in && root.data.heart: MenuItem { title: "Remove from liked songs"; activated => { root.do(Do.unlike); } }
             if Prefs.signed-in: MenuItem { title: "Add to playlist…"; activated => { root.do(Do.to-playlist); } }
@@ -124,7 +125,7 @@ component TrackRow inherits Rectangle {
                         Mark { spotify: root.data.spotify; }
                         Text {
                             horizontal-stretch: 1;
-                            text: root.data.saved == Saved.failed ? "Not downloaded" : (root.data.explicit ? "Explicit · " : "") + root.data.artist;
+                            text: root.data.saved == Saved.failed ? "Not downloaded" : (root.data.explicit ? "Explicit · " : "") + root.data.artist + (root.data.by == "" ? "" : " · Added by " + (root.data.mine ? "you" : root.data.by));
                             color: root.data.saved == Saved.failed ? Theme.error : Theme.dim;
                             font-size: Theme.small-size;
                             overflow: elide;

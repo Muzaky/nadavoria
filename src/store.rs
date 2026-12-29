@@ -137,6 +137,8 @@ pub struct Settings {
     pub romaji: bool,
     /// Ask GitHub for a newer version, at the start and once a day.
     pub look_for_updates: bool,
+    /// What friends call the user in a room; empty until they said it.
+    pub room_name: String,
     /// The name of a file in `themes`; empty for the look that is built in.
     pub theme: String,
     /// Where the floating lyrics lie on the desktop, and how large: left, top, width, height in pixels.
@@ -174,6 +176,7 @@ impl Default for Settings {
             discord_names_app: false,
             romaji: false,
             look_for_updates: true,
+            room_name: String::new(),
             theme: String::new(),
             floating: None,
             lyrics_shift: BTreeMap::new(),

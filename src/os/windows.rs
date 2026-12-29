@@ -96,6 +96,27 @@ pub fn open(what: &str) -> std::io::Result<()> {
 /// A desktop has no home screen to leave for.
 pub fn background() {}
 
+/// Lets a link of this scheme open this program, for this Windows user.
+pub fn take_links() {
+    use windows::{
+        Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW},
+        core::HSTRING,
+    };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let set = |key: &str, name: &str, value: &str| {
+        let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
+        let (key, name) = (HSTRING::from(format!("Software\\Classes\\nadavoria{key}")), HSTRING::from(name));
+        let size = (wide.len() * 2) as u32;
+        unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(wide.as_ptr().cast()), size) }
+    };
+    let _ = set("", "", "Nadavoria").ok();
+    let _ = set("", "URL Protocol", "").ok();
+    let done = set("\\shell\\open\\command", "", &format!("\"{}\" \"%1\"", exe.display()));
+    if let Err(e) = done.ok() {
+        crate::log::line(&format!("invites do not open the app: {e}"));
+    }
+}
+
 // What a phone's interface tells its system; in a window of the desktop, to look at it, nobody listens.
 pub fn show(_playing: &Playing) {}
 
@@ -104,3 +125,5 @@ pub fn cover(_picture: Option<(&[u8], u32, u32)>) {}
 pub fn hide() {}
 
 pub fn awake(_on: bool) {}
+
+pub fn share(_text: &str) {}

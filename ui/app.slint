@@ -1,14 +1,15 @@
 import { Spot, Stage, Theme, Tile } from "theme.slint";
 import { Button, Cover, Edge, Hint, Icon, IconButton, Ring, Scene } from "controls.slint";
-import { Backend, Lists, Nav, Now, Page, Phone, Prefs, Sleep, Tip, Update, Words } from "state.slint";
+import { Backend, Lists, Nav, Now, Page, Phone, Prefs, Sleep, Tip, Together, Update, Words } from "state.slint";
 import { PlayBar } from "playbar.slint";
 import { Content } from "pages.slint";
 import { ListsView } from "lists.slint";
+import { RoomMenu } from "room.slint";
 import { SleepMenu } from "sleep.slint";
 export { Tray, TrayMenu } from "tray.slint";
 export { Floating } from "floating.slint";
 
-export { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Spot, Stage, Theme, Tile, Update, Words }
+export { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Spot, Stage, Theme, Tile, Together, Update, Words }
 
 component NavItem inherits Rectangle {
     in property <Nav> to;
@@ -157,8 +158,19 @@ export component AppWindow inherits Window {
         root.sleeping = false;
         keys.focus();
     }
+    function people() {
+        Tip.text = "";
+        root.sleeping = false;
+        Together.open = true;
+    }
+    function alone() {
+        Together.open = false;
+        Together.shut();
+        keys.focus();
+    }
     public function focus-search() {
         root.sleeping = false;
+        Together.open = false;
         content.focus-search();
     }
     // Keys reach nobody once the element that had the focus is gone.
@@ -193,6 +205,7 @@ export component AppWindow inherits Window {
             if (e.text == "p" || e.text == "P") { if (Now.any && !e.repeat) { Backend.choose-list(); } return accept; }
             if (e.text == "m" || e.text == "M") { player.mute(); return accept; }
             if (e.text == "t" || e.text == "T") { if (!e.repeat) { root.sleep(); } return accept; }
+            if (e.text == "g" || e.text == "G") { if (!e.repeat) { root.people(); } return accept; }
             if (e.text == "s" || e.text == "S") { Backend.shuffle(); return accept; }
             if (e.text == "r" || e.text == "R") { Backend.repeat(); return accept; }
             reject
@@ -253,6 +266,7 @@ export component AppWindow inherits Window {
             away: art.way;
             lyrics => { art.turn(); }
             sleep => { root.sleep(); }
+            people => { root.people(); }
         }
         // The one picture of what plays. It lies in the player, or large on a page, and travels
         // between the two.
@@ -334,6 +348,56 @@ export component AppWindow inherits Window {
             height: 100%;
             anchor: { x: player.x + player.moon-middle, y: player.y - 8px };
             closed => { root.wake(); }
+        }
+        note := Rectangle {
+            property <bool> shows: Now.message != "";
+            property <string> last;
+            property <string> message: Now.message;
+            changed message => { if (self.message != "") { self.last = self.message; } }
+            property <float> out: self.shows ? 1 : 0;
+            animate out { duration: Theme.place; easing: ease-out; }
+            visible: self.out > 0;
+            opacity: self.out;
+            x: (root.width - self.width) / 2;
+            y: player.y - self.height - 12px - offer.out * (offer.height + 12px) + (Theme.still ? 0px : (1 - self.out) * 24px);
+            width: min(root.width - 48px, words.preferred-width + 84px + (Together.can-undo ? undo.preferred-width : 0px));
+            height: max(48px, words.preferred-height + 22px);
+            border-radius: min(24px, Theme.corner-radius * 1.4);
+            background: Theme.raised;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.shadow;
+            if Theme.pixel: Edge { }
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 8px;
+                spacing: 8px;
+                words := Text {
+                    horizontal-stretch: 1;
+                    text: note.last;
+                    color: Theme.text;
+                    font-size: Theme.text-size;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                }
+                undo := VerticalLayout {
+                    alignment: center;
+                    visible: Together.can-undo;
+                    width: Together.can-undo ? self.preferred-width : 0px;
+                    Button { height: 34px; text: "Undo"; enabled: Together.can-undo; clicked => { Together.undo(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: "\u{E711}"; label: "Dismiss"; size: 11px; enabled: note.shows; clicked => { Backend.dismiss(); } }
+                }
+            }
+        }
+        if Together.open: RoomMenu {
+            width: 100%;
+            height: 100%;
+            anchor: { x: player.x + player.people-middle, y: player.y - 8px };
+            closed => { root.alone(); }
         }
         tip := Rectangle {
             property <bool> shows: Tip.text != "";
@@ -419,44 +483,6 @@ export component AppWindow inherits Window {
                 Button { text: "What’s new"; enabled: Update.offered; clicked => { Backend.update-page(); } }
                 Button { text: "Later"; enabled: Update.offered && !Update.loading; clicked => { Backend.update-later(); } }
                 Button { text: "Update"; primary: true; enabled: Update.offered && !Update.loading; clicked => { Backend.update(); } }
-            }
-        }
-        note := Rectangle {
-            property <bool> shows: Now.message != "";
-            property <string> last;
-            property <string> message: Now.message;
-            changed message => { if (self.message != "") { self.last = self.message; } }
-            property <float> out: self.shows ? 1 : 0;
-            animate out { duration: Theme.place; easing: ease-out; }
-            visible: self.out > 0;
-            opacity: self.out;
-            x: (root.width - self.width) / 2;
-            y: player.y - self.height - 12px - offer.out * (offer.height + 12px) + (Theme.still ? 0px : (1 - self.out) * 24px);
-            width: min(root.width - 48px, words.preferred-width + 76px);
-            height: max(48px, words.preferred-height + 22px);
-            border-radius: min(24px, Theme.corner-radius * 1.4);
-            background: Theme.raised;
-            drop-shadow-blur: 24px;
-            drop-shadow-offset-y: 8px;
-            drop-shadow-color: Theme.shadow;
-            if Theme.pixel: Edge { }
-            HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 8px;
-                spacing: 8px;
-                words := Text {
-                    horizontal-stretch: 1;
-                    text: note.last;
-                    color: Theme.text;
-                    font-size: Theme.text-size;
-                    wrap: word-wrap;
-                    vertical-alignment: center;
-                    accessible-role: text;
-                }
-                VerticalLayout {
-                    alignment: center;
-                    IconButton { icon: "\u{E711}"; label: "Dismiss"; size: 11px; enabled: note.shows; clicked => { Backend.dismiss(); } }
-                }
             }
         }
     }

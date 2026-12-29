@@ -60,14 +60,61 @@ impl Queue {
         self.current_index().map(|i| &self.items[i])
     }
 
-    /// Replaces the queue; `start` becomes current.
+    /// Replaces the queue; `start` becomes current. What friends added and nobody has heard comes after it.
     pub fn set(&mut self, items: Vec<Track>, start: usize) {
+        let kept = if items.is_empty() { vec![] } else { self.unheard() };
         self.pos = (!items.is_empty()).then(|| start.min(items.len() - 1));
         self.order = (0..items.len()).collect();
         self.items = items;
         if self.shuffle {
             self.mix();
         }
+        self.add(kept);
+    }
+
+    /// What friends added that is still to come.
+    pub fn unheard(&self) -> Vec<Track> {
+        let next = self.pos.map_or(0, |p| p + 1);
+        self.order[next..].iter().map(|i| &self.items[*i]).filter(|t| !t.by.is_empty()).cloned().collect()
+    }
+
+    /// Puts songs of friends after the current one, behind those that friends added before.
+    pub fn add(&mut self, t: Vec<Track>) {
+        let next = self.pos.map_or(self.order.len(), |p| p + 1);
+        let before = self.order[next..].iter().take_while(|i| !self.items[**i].by.is_empty()).count();
+        t.into_iter().enumerate().for_each(|(k, t)| self.insert(next + before + k, t));
+    }
+
+    /// Takes out what the friend `by` added, one song for each of `ids`, unless its turn has come.
+    pub fn take(&mut self, by: &str, ids: &[String]) {
+        for id in ids {
+            let next = self.pos.map_or(0, |p| p + 1);
+            let theirs = |i: &&usize| self.items[**i].by == by && self.items[**i].video_id == *id;
+            if let Some(i) = self.order[next..].iter().rev().find(theirs).copied() {
+                self.remove(i);
+            }
+        }
+    }
+
+    /// The first song with this id from the current one on, as its place in `items`.
+    pub fn find(&self, id: &str) -> Option<usize> {
+        self.order[self.pos.unwrap_or(0)..].iter().find(|i| self.items[**i].video_id == id).copied()
+    }
+
+    /// The current track and those that play after it, `n` at most.
+    pub fn ahead(&self, n: usize) -> Vec<Track> {
+        let (n, len) = (if self.items.is_empty() { 0 } else { n }, self.order.len());
+        let at = |k| match (self.pos.unwrap_or(0), self.repeat) {
+            (p, Repeat::One) => Some(p),
+            (p, Repeat::All) => Some((p + k) % len),
+            (p, Repeat::Off) => (p + k < len).then_some(p + k),
+        };
+        (0..n).map_while(at).map(|p| self.items[self.order[p]].clone()).collect()
+    }
+
+    /// The room is over: nobody added anything any more.
+    pub fn forget_friends(&mut self) {
+        self.items.iter_mut().for_each(|t| t.by.clear());
     }
 
     /// Puts `t` in every place of the track `id`.
@@ -77,10 +124,12 @@ impl Queue {
 
     /// Puts a track right after the current one.
     pub fn play_next(&mut self, t: Track) {
-        let (i, p) = match (self.current_index(), self.pos) {
-            (Some(i), Some(p)) => (i + 1, p + 1),
-            _ => (0, 0),
-        };
+        self.insert(self.pos.map_or(0, |p| p + 1), t);
+    }
+
+    /// Puts a track at a place of the order, and in `items` behind the one before it.
+    fn insert(&mut self, p: usize, t: Track) {
+        let i = if p == 0 { 0 } else { self.order[p - 1] + 1 };
         for o in &mut self.order {
             *o += usize::from(*o >= i);
         }
@@ -317,6 +366,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn by(id: &str, by: &str) -> Track {
+        Track { by: by.into(), ..t(id) }
+    }
+    fn ids(t: &[Track]) -> String {
+        t.iter().map(|t| &*t.video_id).collect()
+    }
+
+    #[test]
+    fn songs_of_friends_come_soon_and_in_turn() {
+        for shuffle in [false, true] {
+            let mut a = q("abcd", 1);
+            a.set_shuffle(shuffle, 5);
+            let rest = ids(&a.ahead(9))[1..].to_string();
+            a.add(vec![by("x", "Sinta"), by("y", "Sinta")]);
+            a.add(vec![by("z", "Dewi")]);
+            assert_eq!(ids(&a.ahead(9)), format!("bxyz{rest}"));
+            a.take("Dewi", &["x".into(), "z".into()]);
+            assert_eq!(ids(&a.ahead(9)), format!("bxy{rest}"));
+            // Another album: what nobody has heard comes right after its first song.
+            a.advance(true);
+            a.set(q("opq", 0).items, 0);
+            assert_eq!(&ids(&a.ahead(9))[..2], "oy");
+            a.take("Sinta", &["y".into()]);
+            a.set(vec![], 0);
+            assert!(a.items().is_empty());
+        }
+        let mut e = Queue::default();
+        e.add(vec![by("x", "Dewi")]);
+        assert_eq!(id(e.advance(true)), "x");
+        e.take("Dewi", &["x".into()]);
+        assert_eq!(id(e.current()), "x", "its turn has come");
+    }
+
+    #[test]
+    fn what_is_ahead_is_what_will_play() {
+        for repeat in [Repeat::Off, Repeat::All, Repeat::One] {
+            for shuffle in [false, true] {
+                let mut a = q("abcde", 2);
+                a.repeat = repeat;
+                a.set_shuffle(shuffle, 5);
+                let ahead = ids(&a.ahead(12));
+                let mut plays = id(a.current()).to_string();
+                while plays.len() < 12 && a.advance(false).is_some() {
+                    plays += id(a.current());
+                }
+                assert_eq!(ahead, plays, "{repeat:?} {shuffle}");
+            }
+        }
+        assert!(Queue::default().ahead(3).is_empty());
+        let mut a = q("abca", 2);
+        assert_eq!((a.find("a"), a.find("b")), (Some(3), None));
+        a.forget_friends();
     }
 
     #[test]

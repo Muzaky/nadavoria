@@ -22,6 +22,9 @@ pub struct Track {
     /// The address of a song that is from Spotify; empty for one of YouTube's. Until it is found there,
     /// `video_id` is this, too.
     pub spotify: String,
+    /// The friend who added it, in a room.
+    #[serde(skip)]
+    pub by: String,
 }
 
 /// How the addresses of Spotify's songs begin.

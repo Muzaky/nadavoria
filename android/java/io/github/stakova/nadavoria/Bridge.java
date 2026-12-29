@@ -25,6 +25,7 @@ final class Bridge {
     static native void action(int what, long ms);
     static native void network(boolean online, boolean metered);
     static native void signedIn(int site, String cookies);
+    static native void invited(String link);
 
     /** Set by the activity before the native side starts. */
     static Context app;
@@ -109,6 +110,15 @@ final class Bridge {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             } catch (ActivityNotFoundException e) {
                 Log.w(TAG, "nothing opens this address");
+            }
+        });
+    }
+
+    static void share(String text) {
+        MAIN.post(() -> {
+            if (activity != null) {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+                activity.startActivity(Intent.createChooser(send, null));
             }
         });
     }

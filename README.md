@@ -44,6 +44,8 @@ One 15 MB program with no background service and no open port.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
 - **Only the music:** songs show and play in place of their music videos. When YouTube Music has only the video, talking,
   scenes and silence in it are left out where people marked them. You can switch this off in Settings.
+- **Listen with friends**: start a room, send the link, and everybody hears the same song at the same moment, on Windows
+  and Android. Friends can add songs; you decide whether they may skip.
 - **Timed lyrics** that follow the song, in the player or in a small window that floats over other programs.
 - **Downloads** that play offline.
 - **Windows integration**: media keys, the media flyout, a tray icon, and control by keyboard throughout.
@@ -250,6 +252,7 @@ travel.
 | <kbd>P</kbd> | Add the song that plays to a playlist |
 | <kbd>S</kbd> / <kbd>R</kbd> | Shuffle / repeat |
 | <kbd>L</kbd> | Lyrics |
+| <kbd>G</kbd> | Listen with friends |
 | <kbd>F</kbd> | Floating lyrics |
 | <kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> | Search |
 | <kbd>Esc</kbd> | Back |
@@ -320,6 +323,10 @@ Nadavoria has no telemetry. It contacts:
 - **Discord**, only if you switch on **Settings → Playback → Discord Rich Presence**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit.
+- **rooms.fireis.my.id**, only while you look for a room or are in one. This server connects the apps of a room. It sees
+  the room's code, the internet addresses of those in it, and how much is sent and when. The names, songs and queue are
+  encrypted between the apps, and it keeps no record of them. The host's app sends each song's title and video ID to the friends;
+  every app then gets the audio itself. Whoever has a room's code can join it, so send it only to people you want there.
 - **GitHub**, when Nadavoria starts and once a day, to ask for the newest version. It receives nothing about you or your
   music. You can switch this off in Settings. It is also asked for the list of themes and their pictures when you open
   Settings, and for a theme when you get one or the one you chose is missing. Unless you have your own yt-dlp, the setup

@@ -16,7 +16,7 @@ use nadavoria::{
     os, pack,
     resolver::Resolver,
     romaji::{self, Reader},
-    room, selftest, signin,
+    selftest, signin,
     store::Paths,
     ui::{self, scene, shell},
 };
@@ -113,10 +113,6 @@ fn main() {
         attach_console();
         std::process::exit(if args.get(1).is_some_and(|id| play(id, volume)) { 0 } else { 1 });
     }
-    if args.first().map(String::as_str) == Some("--room") {
-        attach_console();
-        std::process::exit(if room::probe::run(&args[1..]) { 0 } else { 1 });
-    }
     if args.first().map(String::as_str) == Some("--lyrics") {
         attach_console();
         std::process::exit(if lyrics(&args[1..].join(" ")) { 0 } else { 1 });
@@ -137,16 +133,25 @@ fn main() {
     {
         shell::wait_for(process);
     }
-    if let Err(e) = window() {
+    let link = args.first().filter(|a| a.starts_with("nadavoria:"));
+    if let Err(e) = window(link.map(String::as_str)) {
         log::line(&format!("ended: {e}"));
         std::process::exit(1);
     }
 }
 
-fn window() -> Result<()> {
-    // A copy with a folder of its own runs beside the usual one.
-    if std::env::var_os("NADA_DATA").is_none() && !shell::first_instance(ui::show_window) {
-        return Ok(());
+fn window(link: Option<&str>) -> Result<()> {
+    let paths = Paths::from_env();
+    // The one that runs, or will in a moment, takes it from there.
+    if let Some(link) = link {
+        os::heard::leave_invite(&paths.data, link);
     }
-    app::start(Paths::from_env())
+    // A copy with a folder of its own runs beside the usual one.
+    if std::env::var_os("NADA_DATA").is_none() {
+        if !shell::first_instance(ui::show_window) {
+            return Ok(());
+        }
+        os::take_links();
+    }
+    app::start(paths)
 }

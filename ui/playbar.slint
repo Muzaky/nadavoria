@@ -1,21 +1,25 @@
 import { Theme } from "theme.slint";
 import { Edge, Halves, IconButton, Link, Mark, Slider, Swap, Toggle, Verge } from "controls.slint";
-import { Backend, Nav, Now, Page, Sleep } from "state.slint";
+import { Backend, Nav, Now, Page, Sleep, Together } from "state.slint";
 
 export component PlayBar inherits Rectangle {
     callback lyrics();
     callback sleep();
+    callback people();
+    out property <length> people-middle: extras.x + friends.x + friends.width / 2;
     // The middle of the moon, from the player's left edge.
     out property <length> moon-middle: extras.x + moon.x + moon.width / 2;
     // How far the picture is on its way to the page: 0 it lies here, 1 it is gone.
     in property <float> away;
     out property <length> slot: Theme.pixel ? 16px : 12px;
     out property <length> slot-side: self.height - 2 * self.slot;
-    property <bool> roomy: self.width >= 1000px;
+    property <bool> roomy: self.width >= 1040px;
     // What plays, how it plays, and what else there is: the middle part, and one on each side.
     // The middle gives way before its time runs under the buttons beside it.
     property <length> centre: clamp(min(self.width * 0.4, self.width - 2 * extras.preferred-width - 32px), 280px, 560px);
     property <length> wing: (self.width - self.centre) / 2;
+    // In somebody else's room.
+    property <string> theirs: Together.host + " picks the music";
     // The volume to come back to.
     property <float> before: 0.5;
     public function mute() {
@@ -81,6 +85,11 @@ export component PlayBar inherits Rectangle {
                 clicked => { Backend.open-artist(); }
             }
         }
+        if Together.with != "": Swap {
+            text: Together.lost ? "Reconnecting…" : Together.with;
+            ink: Theme.accent;
+            size: Theme.small-size;
+        }
     }
 
     // The narrowest window has no room for it; the key does the same.
@@ -108,8 +117,8 @@ export component PlayBar inherits Rectangle {
         width: self.preferred-width;
         height: 44px;
         spacing: 8px;
-        VerticalLayout { alignment: center; IconButton { icon: "\u{E8B1}"; label: Now.shuffle ? "Shuffle is on" : "Shuffle is off"; key: "S"; choice: true; on: Now.shuffle; size: 14px; clicked => { Backend.shuffle(); } } }
-        VerticalLayout { alignment: center; IconButton { icon: "\u{E892}"; label: "Previous"; key: "Ctrl+Left"; enabled: Now.any; clicked => { Backend.previous(); } } }
+        VerticalLayout { alignment: center; IconButton { icon: "\u{E8B1}"; label: Together.guest ? root.theirs : Now.shuffle ? "Shuffle is on" : "Shuffle is off"; key: "S"; choice: true; icon-opacity: Together.guest ? 0.35 : 1; on: Now.shuffle; size: 14px; clicked => { Backend.shuffle(); } } }
+        VerticalLayout { alignment: center; IconButton { icon: "\u{E892}"; label: Together.bound ? root.theirs : "Previous"; key: "Ctrl+Left"; icon-opacity: Together.bound ? 0.35 : 1; enabled: Now.any; clicked => { Backend.previous(); } } }
         IconButton {
             width: 44px;
             height: 44px;
@@ -121,12 +130,13 @@ export component PlayBar inherits Rectangle {
             size: 18px;
             clicked => { Backend.toggle(); }
         }
-        VerticalLayout { alignment: center; IconButton { icon: "\u{E893}"; label: "Next"; key: "Ctrl+Right"; enabled: Now.any; clicked => { Backend.next(); } } }
+        VerticalLayout { alignment: center; IconButton { icon: "\u{E893}"; label: Together.bound ? root.theirs : "Next"; key: "Ctrl+Right"; icon-opacity: Together.bound ? 0.35 : 1; enabled: Now.any; clicked => { Backend.next(); } } }
         VerticalLayout {
             alignment: center;
             IconButton {
                 icon: Now.repeat == 2 ? "\u{E8ED}" : "\u{E8EE}";
-                label: Now.repeat == 2 ? "Repeating one" : Now.repeat == 1 ? "Repeating all" : "Repeat is off";
+                icon-opacity: Together.guest ? 0.35 : 1;
+                label: Together.guest ? root.theirs : Now.repeat == 2 ? "Repeating one" : Now.repeat == 1 ? "Repeating all" : "Repeat is off";
                 key: "R";
                 choice: true;
                 on: Now.repeat != 0;
@@ -164,7 +174,7 @@ export component PlayBar inherits Rectangle {
                 awake: Now.playing;
                 value: Now.duration > 0 ? clamp(Now.position / Now.duration, 0, 1) : 0;
                 value-text: Now.position-text;
-                enabled: Now.any && Now.duration > 0;
+                enabled: Now.any && Now.duration > 0 && !Together.bound;
                 step: Now.duration > 0 ? 5 / Now.duration : 0;
                 changed-to(v) => { Backend.seek(v * Now.duration); }
             }
@@ -195,6 +205,21 @@ export component PlayBar inherits Rectangle {
                 clicked => { root.lyrics(); }
             }
         }
+        friends := VerticalLayout {
+            alignment: center;
+            padding-left: 6px;
+            padding-right: 4px;
+            Toggle {
+                icon: "\u{E716}";
+                text: Together.count;
+                short: Together.phase != 4;
+                accessible-label: self.tip;
+                tip: Together.phase == 4 ? "Listening together, " + Together.count + (Together.count == 1 ? " person" : " people") : "Listen with friends";
+                key: "G";
+                on: Together.phase == 4;
+                clicked => { root.people(); }
+            }
+        }
         moon := VerticalLayout {
             alignment: center;
             IconButton {
@@ -208,7 +233,7 @@ export component PlayBar inherits Rectangle {
             }
         }
         // The narrowest window has no room for it; the key and the tray's menu do the same.
-        if root.width >= 760px: VerticalLayout {
+        if root.width >= 840px: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: "\u{EE49}";
@@ -231,7 +256,7 @@ export component PlayBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Slider {
-                width: root.roomy ? 100px : 76px;
+                width: root.roomy ? 100px : root.width >= 760px ? 76px : 40px;
                 label: "Volume";
                 value: Now.volume;
                 value-text: Math.round(Now.volume * 100) + " %";

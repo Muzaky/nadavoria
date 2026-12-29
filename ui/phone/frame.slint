@@ -1,5 +1,5 @@
 import { Theme } from "../theme.slint";
-import { Backend, Now, Update } from "../state.slint";
+import { Backend, Now, Together, Update } from "../state.slint";
 import { Glyph, Sign } from "icons.slint";
 import { MiniPlayer } from "mini.slint";
 import { Tabs } from "tabs.slint";
@@ -132,12 +132,21 @@ export component Frame inherits Rectangle {
         words := Text {
             x: 16px;
             y: (parent.height - self.height) / 2;
-            width: parent.width - 72px;
+            width: parent.width - 72px - (Together.can-undo ? undo.width + 4px : 0px);
             height: self.preferred-height;
             text: note.last;
             color: Theme.text;
             font-size: Theme.text-size;
             wrap: word-wrap;
+        }
+        undo := Pill {
+            x: parent.width - self.width - 54px;
+            y: (parent.height - self.height) / 2;
+            width: self.min-width;
+            visible: Together.can-undo;
+            text: "Undo";
+            enabled: Together.can-undo;
+            clicked => { Together.undo(); }
         }
         Rectangle {
             x: parent.width - self.width - 4px;

@@ -20,9 +20,13 @@ use crate::{
     model::Track,
     queue::{Queue, Repeat},
     resolver::{Resolved, Resolver},
+    room::say::Wish,
     skips::{self, About, Skips},
     store::SavedState,
 };
+
+mod room;
+pub use room::{Aim, Look, Tell};
 
 /// This many unplayable tracks in a row stop the player.
 const MAX_FAILURES: u32 = 3;
@@ -63,6 +67,10 @@ pub struct Snapshot {
     pub shuffle: bool,
     pub repeat: Repeat,
     pub message: String,
+    /// The message is a word in passing.
+    pub brief: bool,
+    /// The host's name while this is a friend in a room, and whether friends may skip and seek there.
+    pub guest: Option<(String, bool)>,
     pub live: bool,
     /// Nothing comes after it.
     pub last: bool,
@@ -125,6 +133,15 @@ struct Inner {
     /// Another number for each timer: the thread of an older one ends.
     timer: u64,
     message: String,
+    /// The message is a word in passing.
+    brief: bool,
+    /// Another number whenever the order of what follows was changed.
+    orders: u64,
+    /// The queue came to its end by itself.
+    ended: bool,
+    room: Option<room::InRoom>,
+    /// The user's own queue, while the one of a room plays.
+    aside: Option<SavedState>,
     /// Numbers handed out, and the one that plays.
     numbers: u64,
     generation: u64,
@@ -213,6 +230,11 @@ impl Player {
                 sleep_at: Instant::now(),
                 timer: 0,
                 message: String::new(),
+                brief: false,
+                orders: 0,
+                ended: false,
+                room: None,
+                aside: None,
                 numbers: 0,
                 generation: 0,
                 upcoming: None,
@@ -286,6 +308,8 @@ impl Player {
             shuffle: i.queue.shuffle,
             repeat: i.queue.repeat,
             message: i.message.clone(),
+            brief: i.brief,
+            guest: i.guest().map(|g| (g.host.clone(), g.free)),
             live: i.live,
             last: i.queue.peek_next().is_none(),
             queue_version: i.queue_version,
@@ -298,7 +322,9 @@ impl Player {
 
     /// Shows a message of someone else's.
     pub fn say(&self, message: &str) {
-        self.lock().message = message.into();
+        let mut i = self.lock();
+        (i.message, i.brief) = (message.into(), false);
+        drop(i);
         (self.changed)();
     }
 
@@ -312,6 +338,9 @@ impl Player {
 
     pub fn saved(&self) -> SavedState {
         let i = self.lock();
+        if let Some(own) = &i.aside {
+            return SavedState { volume: i.volume, ..own.clone() };
+        }
         let position_s = if i.live { 0.0 } else { i.position };
         SavedState { queue: i.queue.clone(), position_s, volume: i.volume }
     }
@@ -321,6 +350,7 @@ impl Player {
         let mut i = self.lock();
         i.failures = 0;
         i.message.clear();
+        i.brief = false;
         let r = f(&mut i);
         drop(i);
         (self.changed)();
@@ -328,7 +358,10 @@ impl Player {
     }
 
     /// Changes the queue. When that takes the current track away, what is current now plays.
-    pub fn with_queue<R>(&self, f: impl FnOnce(&mut Queue) -> R) -> R {
+    pub fn with_queue<R: Default>(&self, f: impl FnOnce(&mut Queue) -> R) -> R {
+        if self.host_only() {
+            return R::default();
+        }
         self.act(|i| {
             let id = |i: &Inner| i.queue.current().map(|t| t.video_id.clone());
             let before = id(i);
@@ -349,7 +382,10 @@ impl Player {
         })
     }
 
-    pub fn play_all(&self, tracks: Vec<Track>, start: usize) {
+    pub fn play_all(&self, mut tracks: Vec<Track>, start: usize) {
+        if self.lock().guest().is_some() {
+            return self.share(tracks.split_off(start.min(tracks.len())));
+        }
         self.act(|i| {
             i.queue.set(tracks, start);
             i.queue_version += 1;
@@ -361,7 +397,7 @@ impl Player {
     /// Nobody asked for it just now, so it leaves messages and failures as they are.
     pub fn follow(&self, seed: &str, tracks: Vec<Track>) {
         let mut i = self.lock();
-        if i.queue.end().is_none_or(|t| t.video_id != seed) {
+        if i.guest().is_some() || i.queue.end().is_none_or(|t| t.video_id != seed) {
             return;
         }
         let mut seen: HashSet<String> = i.queue.items().iter().map(|t| t.video_id.clone()).collect();
@@ -378,6 +414,10 @@ impl Player {
 
     /// Plays the queue's item `index`.
     pub fn jump(&self, index: usize) {
+        let id = self.lock().queue.items().get(index).map(|t| t.video_id.clone());
+        if id.is_some_and(|id| self.wish(Wish::Jump(id))) {
+            return;
+        }
         self.act(|i| {
             if i.queue.jump(index).is_some() {
                 self.start(i, 0.0);
@@ -386,6 +426,10 @@ impl Player {
     }
 
     pub fn toggle(&self) {
+        let on = self.lock().playing;
+        if self.apart(!on) {
+            return;
+        }
         self.act(|i| if i.playing { self.halt(i) } else { self.resume(i) });
     }
 
@@ -417,7 +461,8 @@ impl Player {
 
     /// Nothing when it plays already.
     pub fn play(&self) {
-        if !self.lock().playing {
+        let on = self.lock().playing;
+        if !on && !self.apart(true) {
             self.act(|i| {
                 if !i.playing {
                     self.resume(i);
@@ -428,7 +473,8 @@ impl Player {
 
     /// Nothing when it does not play.
     pub fn pause(&self) {
-        if self.lock().playing {
+        let on = self.lock().playing;
+        if on && !self.apart(false) {
             self.act(|i| {
                 if i.playing {
                     self.halt(i);
@@ -471,6 +517,7 @@ impl Player {
                 if i.playing {
                     p.halt(&mut i);
                 }
+                i.leave_room();
                 (i.sleep, i.fade) = (Sleep::Off, 1.0);
                 p.tune(&mut i);
                 drop(i);
@@ -509,6 +556,9 @@ impl Player {
     }
 
     pub fn next(&self) {
+        if self.wish(Wish::Next) {
+            return;
+        }
         self.act(|i| {
             if i.queue.advance(true).is_some() {
                 self.start(i, 0.0);
@@ -517,6 +567,9 @@ impl Player {
     }
 
     pub fn previous(&self) {
+        if self.wish(Wish::Previous) {
+            return;
+        }
         let i = self.lock();
         let begins_again = i.position > 3.0 && !i.live;
         drop(i);
@@ -531,6 +584,9 @@ impl Player {
     }
 
     pub fn seek(&self, s: f64) {
+        if self.wish(Wish::Seek(s.max(0.0))) {
+            return;
+        }
         self.act(|i| {
             if i.live {
                 return;
@@ -563,7 +619,11 @@ impl Player {
 
     /// Changes what follows, and neither the tracks nor the current one.
     fn reorder(&self, f: impl FnOnce(&mut Queue)) {
+        if self.host_only() {
+            return;
+        }
         self.act(|i| {
+            i.orders += 1;
             f(&mut i.queue);
             self.plan(i);
         });
@@ -585,7 +645,9 @@ impl Player {
     /// none is asked for in vain. `Some(true)` when it went on; `None` when there is no such song, and
     /// the queue stays where it is.
     fn reach(&self, i: &mut Inner) -> Option<bool> {
-        let (Some(here), Some(current)) = (&i.here, i.queue.current()) else { return Some(false) };
+        // A friend plays what the room plays, or nothing.
+        let here = i.here.as_ref().filter(|_| i.guest().is_none());
+        let (Some(here), Some(current)) = (here, i.queue.current()) else { return Some(false) };
         if here(current) {
             return Some(false);
         }
@@ -614,7 +676,7 @@ impl Player {
         let generation = Self::number(i);
         i.generation = generation;
         (i.stage, i.playing) = (Stage::Loading, true);
-        (i.live, i.again) = (false, false);
+        (i.live, i.again, i.ended) = (false, false, false);
         (i.position, i.duration, i.heard, i.reported) = (at, track.duration_s as f64, 0.0, false);
         let hurried = i.loaded_at.replace(Instant::now()).is_some_and(|t| t.elapsed() < SKIP_PAUSE);
         let Some(me) = self.me.upgrade() else { return };
@@ -640,6 +702,9 @@ impl Player {
                             i.sleep = Sleep::Off;
                         }
                     }
+                    if let Some(aim) = i.aim() {
+                        i.position = aim.at();
+                    }
                     let at = Duration::try_from_secs_f64(i.position).unwrap_or_default();
                     me.engine.send(Cmd::Load { generation, track: sound, at, play: i.playing });
                 }
@@ -652,6 +717,10 @@ impl Player {
 
     /// The track as YouTube Music has it; from then on the queue holds that one.
     fn found(&self, t: &Track) -> Result<Track> {
+        if self.lock().guest().is_some() {
+            // Which song it is, the host's app has decided, or will.
+            return if t.unmatched() { Err(Error::Cancelled) } else { Ok(t.clone()) };
+        }
         let found = if t.unmatched() {
             let find = self.finder.get().ok_or(Error::Unplayable("it is not from YouTube Music".into()))?;
             find(t)?
@@ -687,7 +756,12 @@ impl Player {
     /// The track's file, which knows what to leave out of it.
     fn file(&self, t: &Track) -> Result<Arc<TrackFile>> {
         let file = self.cache.track(t, &self.resolver)?;
-        file.skip(skips::parts(&self.about(t).marks, file.duration_ms() as f64 / 1e3));
+        let theirs = self.lock().cuts_of_room(&t.video_id);
+        file.skip(theirs.unwrap_or_else(|| {
+            let cuts = skips::parts(&self.about(t).marks, file.duration_ms() as f64 / 1e3);
+            self.lock().tell(|| Tell::Cuts(t.video_id.clone(), cuts.clone()));
+            cuts
+        }));
         Ok(file)
     }
 
@@ -705,6 +779,9 @@ impl Player {
     fn failed(&self, i: &mut Inner, why: &str, for_good: bool) {
         log::line(&format!("not played: {why}"));
         self.stop(i);
+        if for_good && i.bar() {
+            return;
+        }
         if !for_good {
             i.message = why.into();
             return;
@@ -736,7 +813,8 @@ impl Player {
             let id = next.video_id.clone();
             i.upcoming = Some(Upcoming { generation, id, resolving: false, fetching: false, off: Off::default() });
         }
-        let before = i.queue.current().filter(|_| i.blend).cloned();
+        let guest = i.guest().is_some();
+        let before = i.queue.current().filter(|_| i.blend && !guest).cloned();
         let (Some(u), Some(me)) = (&mut i.upcoming, self.me.upgrade()) else { return };
         let (generation, off) = (u.generation, u.off.0.clone());
         if fetch && !u.fetching {
@@ -747,6 +825,9 @@ impl Player {
                     let i = me.lock();
                     if waits(&i) {
                         me.engine.send(Cmd::Next(Some((generation, file.clone()))));
+                        if let Some(how) = i.blend_of_room(&next.video_id) {
+                            me.engine.send(Cmd::Blend(generation, how));
+                        }
                     }
                     drop(i);
                     let Some(before) = before else { return };
@@ -755,7 +836,11 @@ impl Player {
                     let i = me.lock();
                     match how {
                         _ if !waits(&i) => {}
-                        Ok(Some(how)) => me.engine.send(Cmd::Blend(generation, how)),
+                        Ok(Some(how)) => {
+                            me.engine.send(Cmd::Blend(generation, how));
+                            let id = i.upcoming.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+                            i.tell(|| Tell::Over(id, how));
+                        }
                         Ok(None) => {}
                         Err(e) => log::line(&format!("not blended: {e}")),
                     }
@@ -810,6 +895,10 @@ impl Player {
         if more && i.sleep != Sleep::EndOfTrack {
             return self.start(i, 0.0);
         }
+        if i.sleep == Sleep::EndOfTrack {
+            i.leave_room();
+        }
+        i.ended = !more;
         i.sleep = Sleep::Off;
         self.stop(i);
         i.position = 0.0;
@@ -849,7 +938,12 @@ impl Player {
                 }
                 self.plan(&mut i);
             }
-            Event::Heard { .. } => return,
+            Event::Heard { generation, at, when } => {
+                if let Some(index) = i.queue.current_index().filter(|_| generation == i.generation) {
+                    i.tell(|| Tell::Heard { generation, index, at, when });
+                }
+                return;
+            }
             Event::Buffering(on) => i.waiting = on,
             Event::Ended { generation } => {
                 if generation != i.generation {
@@ -894,10 +988,10 @@ impl Player {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
-        engine::fake::{Card, output},
+        engine::fake::{Card, output_at},
         formats::Quality,
         innertube::InnerTube,
         net::{Http, Origins},
@@ -905,8 +999,8 @@ mod tests {
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 
-    struct Rig {
-        p: Arc<Player>,
+    pub struct Rig {
+        pub p: Arc<Player>,
         s: TestServer,
         card: Arc<Card>,
         changes: Arc<AtomicUsize>,
@@ -936,6 +1030,15 @@ mod tests {
         r.json()["context"]["client"]["clientName"] == "WEB_REMIX"
     }
     fn rig(saved: SavedState, signed: bool, hook: impl Fn(&Req) -> Option<Resp> + Send + Sync + 'static) -> Rig {
+        rig_at(20.0, saved, signed, hook)
+    }
+    /// One whose sound card plays this many times too fast.
+    pub fn rig_at(
+        speed: f64,
+        saved: SavedState,
+        signed: bool,
+        hook: impl Fn(&Req) -> Option<Resp> + Send + Sync + 'static,
+    ) -> Rig {
         let tone = std::fs::read(format!("{}/TESTDATA/tone.webm", env!("CARGO_MANIFEST_DIR"))).unwrap();
         let s = youtube(tone, move |r| {
             if r.path.contains("/api/stats") {
@@ -962,13 +1065,13 @@ mod tests {
         let changed = Box::new(move || {
             c.fetch_add(1, Relaxed);
         });
-        let p = Player::new(cache, resolver, account, output(card.clone()), saved, changed);
+        let p = Player::new(cache, resolver, account, output_at(card.clone(), speed), saved, changed);
         Rig { p, s, card, changes, _d: d }
     }
     fn t(c: char) -> Track {
         Track { video_id: c.to_string().repeat(11), title: format!("title {c}"), duration_s: 12, ..Track::default() }
     }
-    fn many(s: &str) -> Vec<Track> {
+    pub fn many(s: &str) -> Vec<Track> {
         s.chars().map(t).collect()
     }
     fn unplayable(bad: &'static str) -> impl Fn(&Req) -> Option<Resp> + Send + Sync {
@@ -1021,7 +1124,8 @@ mod tests {
 
     #[test]
     fn songs_from_elsewhere_are_found_when_their_turn_comes() {
-        let r = rig(SavedState::default(), false, |_| None);
+        // Slower than the others: a busy computer has to have the next song in time.
+        let r = rig_at(6.0, SavedState::default(), false, |_| None);
         let asked = finds(&r);
         r.p.play_all("abc".chars().map(theirs).collect(), 0);
         wait_for("the first", || r.playing(A));
