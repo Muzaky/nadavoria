@@ -16,7 +16,7 @@ use nadavoria::{
     os, pack,
     resolver::Resolver,
     romaji::{self, Reader},
-    selftest, signin,
+    room, selftest, signin,
     store::Paths,
     ui::{self, scene, shell},
 };
@@ -112,6 +112,10 @@ fn main() {
         let volume = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(1.0);
         attach_console();
         std::process::exit(if args.get(1).is_some_and(|id| play(id, volume)) { 0 } else { 1 });
+    }
+    if args.first().map(String::as_str) == Some("--room") {
+        attach_console();
+        std::process::exit(if room::probe::run(&args[1..]) { 0 } else { 1 });
     }
     if args.first().map(String::as_str) == Some("--lyrics") {
         attach_console();

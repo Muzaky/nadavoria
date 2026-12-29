@@ -1,0 +1,271 @@
+//! `nadavoria --room`: a room without a window, to measure how well two players keep together.
+//!
+//! `--room open <pipe> <video id>[,<video id>…] [volume] [left|right] [pause@20 play@25 seek90@35 …]`
+//! `--room join <pipe> <code> [volume] [left|right] [seconds]`
+
+use std::{
+    sync::{
+        Arc,
+        mpsc::{Receiver, channel},
+    },
+    time::Duration,
+};
+
+use super::{
+    Clock, Do, Follow, Micros, Place,
+    link::{Heard, Link, Say},
+};
+use crate::{
+    cache::{Cache, TrackFile},
+    engine::{Cmd, Engine, Event, Sound, card, now_us},
+    error::{Error, Result},
+    formats::Quality,
+    innertube::InnerTube,
+    model::Track,
+    net::{Http, Origins},
+    resolver::Resolver,
+    store::Paths,
+};
+
+const LOOK: Duration = Duration::from_millis(10);
+const SECOND: Micros = 1_000_000;
+/// The host tells its place again once friends would be this wrong about it.
+const WRONG: f64 = 0.010;
+/// Questions asked on joining, a quarter of a second apart; then one a minute.
+const QUICK: u32 = 5;
+
+/// Songs, an engine and what it tells.
+struct Deck {
+    engine: Engine,
+    events: Receiver<Event>,
+    songs: Vec<Arc<TrackFile>>,
+    /// The number of a play is the song's place in the list, and how often something was loaded.
+    loads: u64,
+}
+
+impl Deck {
+    fn new(volume: f32, side: Option<usize>) -> Deck {
+        let (tx, events) = channel();
+        let engine = Engine::spawn(card(side), Box::new(move |e| drop(tx.send(e))));
+        engine.send(Cmd::Volume(volume));
+        engine.send(Cmd::Tell(true));
+        Deck { engine, events, songs: vec![], loads: 0 }
+    }
+
+    fn fetch(&mut self, ids: &[String]) -> Result<()> {
+        let yt = Arc::new(InnerTube::new(Http::new(None)?, Origins::default()));
+        let resolver = Arc::new(Resolver::new(yt, Quality::Best));
+        let cache = Cache::open(&Paths::from_env().cache, 2 << 30)?;
+        for id in ids {
+            self.songs.push(cache.track(&Track { video_id: id.clone(), ..Track::default() }, &resolver)?);
+        }
+        Ok(())
+    }
+
+    fn number(&self, song: usize) -> u64 {
+        self.loads * 1000 + song as u64
+    }
+
+    fn play(&mut self, song: usize, at: f64) {
+        let Some(track) = self.songs.get(song).cloned() else { return };
+        self.loads += 1;
+        let at = Duration::from_secs_f64(at.max(0.0));
+        self.engine.send(Cmd::Load { generation: self.number(song), track: Sound::File(track), at, play: true });
+        self.follow(song);
+    }
+
+    /// To where the room is, and `further` seconds on.
+    fn go(&mut self, song: usize, place: &Place, ahead: Micros, further: f64) {
+        let at = place.at(now_us() + ahead) + further;
+        println!("{:8.2} jump to {at:.3} of song {song}, aiming {:.0} ms further", stamp(), further * 1e3);
+        self.play(song, at);
+    }
+
+    /// Has the next song ready.
+    fn follow(&self, song: usize) {
+        let next = self.songs.get(song + 1).map(|t| (self.number(song + 1), t.clone()));
+        self.engine.send(Cmd::Next(next));
+    }
+
+    /// The song of a number, when it is of the last load.
+    fn song(&self, generation: u64) -> Option<usize> {
+        (generation / 1000 == self.loads).then_some((generation % 1000) as usize)
+    }
+}
+
+fn stamp() -> f64 {
+    now_us() as f64 / 1e6
+}
+
+/// Something the host does at a time: `pause@20`, `play@25`, `seek90@35`.
+fn plan(words: &[String]) -> Vec<(f64, String)> {
+    words.iter().filter_map(|w| w.split_once('@').and_then(|(d, t)| Some((t.parse().ok()?, d.into())))).collect()
+}
+
+fn open(url: &str, ids: &str, volume: f32, side: Option<usize>, words: &[String]) -> Result<()> {
+    let ids: Vec<String> = ids.split(',').map(String::from).collect();
+    let mut deck = Deck::new(volume, side);
+    deck.fetch(&ids)?;
+    let mut link = Link::open(&Http::new(None)?, url)?;
+    println!("code {}", link.code.as_deref().unwrap_or_default());
+    let mut plan = plan(words);
+    let begun = stamp();
+    deck.play(0, 0.0);
+    let mut told: Option<(usize, Place)> = None;
+    loop {
+        match link.listen(LOOK)? {
+            Some(Heard::Came(n)) => {
+                println!("{:8.2} came {n}", stamp());
+                link.say(n, &Say::Songs(ids.clone()))?;
+                if let Some((song, place)) = told {
+                    link.say(n, &Say::Now { song, place })?;
+                }
+            }
+            Some(Heard::Said(n, Say::Ask(asked))) => {
+                let got = now_us();
+                link.say(n, &Say::Answer { asked, got, sent: now_us() })?;
+            }
+            Some(Heard::Left(n)) => println!("{:8.2} left {n}", stamp()),
+            _ => {}
+        }
+        for e in deck.events.try_iter() {
+            match e {
+                Event::Heard { generation, at, when } => {
+                    let Some(song) = deck.song(generation) else { continue };
+                    let wrong = told.is_none_or(|(s, p)| s != song || !p.playing || (p.at(when) - at).abs() > WRONG);
+                    if wrong {
+                        let place = Place { at, time: when, playing: true };
+                        told = Some((song, place));
+                        link.say(0, &Say::Now { song, place })?;
+                        println!("{:8.2} now song {song} at {at:.3}", stamp());
+                    }
+                }
+                Event::Started { generation, .. } => deck.song(generation).into_iter().for_each(|s| deck.follow(s)),
+                Event::Ended { .. } => return Ok(()),
+                Event::Failed { why, .. } => return Err(Error::Unplayable(why)),
+                _ => {}
+            }
+        }
+        while let Some(i) = plan.iter().position(|p| stamp() - begun >= p.0) {
+            let (_, what) = plan.remove(i);
+            println!("{:8.2} {what}", stamp());
+            let Some((song, place)) = told else { continue };
+            match what.as_str() {
+                "pause" => {
+                    let place = Place { at: place.at(now_us()), time: now_us(), playing: false };
+                    deck.engine.send(Cmd::Pause);
+                    told = Some((song, place));
+                    link.say(0, &Say::Now { song, place })?;
+                }
+                "play" => deck.engine.send(Cmd::Play),
+                w => {
+                    if let Some(at) = w.strip_prefix("seek").and_then(|s| s.parse().ok()) {
+                        deck.play(song, at);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn join(url: &str, code: &str, volume: f32, side: Option<usize>, seconds: f64) -> Result<()> {
+    let mut link = Link::join(&Http::new(None)?, url, code)?;
+    let mut deck = Deck::new(volume, side);
+    let (mut clock, mut follow) = (Clock::default(), Follow::default());
+    let mut now: Option<(usize, Place)> = None;
+    // The song that plays here, and until when it may be another than the room's.
+    let (mut here, mut patient) = (None, 0);
+    let (mut asked, mut ask_at) = (0, now_us());
+    let begun = stamp();
+    let mut last = vec![];
+    while stamp() - begun < seconds {
+        if now_us() >= ask_at {
+            asked += 1;
+            ask_at = now_us() + if asked < QUICK { SECOND / 4 } else { 60 * SECOND };
+            link.say(0, &Say::Ask(now_us()))?;
+        }
+        let mut news = false;
+        match link.listen(LOOK)? {
+            Some(Heard::Said(_, Say::Answer { asked, got, sent })) => {
+                let back = now_us();
+                clock.answer(asked, (got, sent), back);
+                let way = (back - asked - (sent - got)) as f64 / 1e3;
+                let ahead = clock.ahead(back).unwrap_or(0);
+                println!("{:8.2} clock ahead {ahead} us, this way {way:.1} ms", stamp());
+            }
+            Some(Heard::Said(_, Say::Songs(ids))) => deck.fetch(&ids)?,
+            Some(Heard::Said(_, Say::Now { song, place })) => {
+                news = now.is_none_or(|(s, p)| s != song || p.playing != place.playing);
+                now = Some((song, place));
+            }
+            _ => {}
+        }
+        let (Some(ahead), Some((song, place))) = (clock.ahead(now_us()), now) else { continue };
+        if !place.playing {
+            if here.take().is_some() {
+                deck.engine.send(Cmd::Pause);
+                println!("{:8.2} paused with the host", stamp());
+            }
+            continue;
+        }
+        if news && here.is_some_and(|h: usize| h.abs_diff(song) == 1) {
+            // At the seam of two songs one is there a little sooner than the other.
+            patient = now_us() + 2 * SECOND;
+        }
+        if here.is_none() || (here != Some(song) && now_us() > patient) {
+            deck.go(song, &place, ahead, follow.jump(now_us()));
+            here = Some(song);
+        }
+        let events: Vec<Event> = deck.events.try_iter().collect();
+        for e in events {
+            match e {
+                Event::Heard { generation, at, when } if deck.song(generation) == Some(song) => {
+                    let off = at - place.at(when + ahead);
+                    println!("{:8.2} off {:+7.1} ms", stamp(), off * 1e3);
+                    last.push(off * 1e3);
+                    match follow.look(off, when) {
+                        Do::Nothing => {}
+                        Do::Bend(by) => {
+                            println!("{:8.2} bend {by}", stamp());
+                            deck.engine.send(Cmd::Bend(by));
+                        }
+                        Do::Jump(further) => deck.go(song, &place, ahead, further),
+                    }
+                }
+                Event::Started { generation, .. } => {
+                    if let Some(s) = deck.song(generation) {
+                        here = Some(s);
+                        deck.follow(s);
+                    }
+                }
+                Event::Failed { why, .. } => return Err(Error::Unplayable(why)),
+                _ => {}
+            }
+        }
+    }
+    last.sort_by(f64::total_cmp);
+    if let (Some(first), Some(end)) = (last.first(), last.last()) {
+        println!("off by {first:.1} to {end:.1} ms, the middle one {:.1}", last[last.len() / 2]);
+    }
+    Ok(())
+}
+
+pub fn run(args: &[String]) -> bool {
+    let side = |s: &String| match s.as_str() {
+        "left" => Some(0),
+        "right" => Some(1),
+        _ => None,
+    };
+    let volume = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let done = match (args.first().map(String::as_str), args.get(1), args.get(2)) {
+        (Some("open"), Some(url), Some(ids)) => {
+            open(url, ids, volume, args.get(4).and_then(side), args.get(5..).unwrap_or_default())
+        }
+        (Some("join"), Some(url), Some(code)) => {
+            let seconds = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(f64::INFINITY);
+            join(url, code, volume, args.get(4).and_then(side), seconds)
+        }
+        _ => Err(Error::Refused("--room open <pipe> <ids>, or --room join <pipe> <code>".into())),
+    };
+    done.inspect_err(|e| println!("{e}")).is_ok()
+}

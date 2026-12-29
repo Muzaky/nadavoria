@@ -25,6 +25,7 @@ pub mod player;
 pub mod queue;
 pub mod resolver;
 pub mod romaji;
+pub mod room;
 pub mod selftest;
 pub mod shop;
 #[cfg(windows)]

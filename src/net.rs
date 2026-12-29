@@ -2,8 +2,8 @@
 
 use std::{
     collections::HashMap,
-    io::Read,
-    sync::Mutex,
+    io::{self, Read, Write},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,7 @@ use ureq::{
     tls::{RootCerts, TlsConfig, TlsProvider},
     unversioned::{
         resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
-        transport::{DefaultConnector, NextTimeout},
+        transport::{ConnectionDetails, Connector, DefaultConnector, NextTimeout, Transport},
     },
 };
 
@@ -112,6 +112,69 @@ fn v4_first(all: &mut [std::net::SocketAddr]) {
     all.sort_by_key(|a| a.is_ipv6());
 }
 
+/// Ends the chain of connectors by keeping what it made, so that something else than HTTP can go over it.
+#[derive(Debug)]
+struct Keep(Arc<Mutex<Option<Box<dyn Transport>>>>);
+
+impl Connector<Box<dyn Transport>> for Keep {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails,
+        made: Option<Box<dyn Transport>>,
+    ) -> std::result::Result<Option<Self::Out>, ureq::Error> {
+        *self.0.lock().unwrap() = made;
+        Err(ureq::Error::ConnectionFailed)
+    }
+}
+
+/// A plain or TLS connection. A read that waited for nothing is `WouldBlock`, and can be tried again.
+pub struct Wire {
+    transport: Box<dyn Transport>,
+    pub wait: Duration,
+}
+
+impl Wire {
+    fn timeout(&self) -> NextTimeout {
+        NextTimeout { after: self.wait.into(), ..NextTimeout::default() }
+    }
+}
+
+fn plain(e: ureq::Error) -> io::Error {
+    match e {
+        ureq::Error::Timeout(_) => io::ErrorKind::WouldBlock.into(),
+        e => e.into_io(),
+    }
+}
+
+impl Read for Wire {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if !self.transport.buffers().can_use_input() {
+            self.transport.await_input(self.timeout()).map_err(plain)?;
+        }
+        let input = self.transport.buffers().input();
+        let n = out.len().min(input.len());
+        out[..n].copy_from_slice(&input[..n]);
+        self.transport.buffers().input_consume(n);
+        Ok(n)
+    }
+}
+
+impl Write for Wire {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let room = self.transport.buffers().output();
+        let n = data.len().min(room.len());
+        room[..n].copy_from_slice(&data[..n]);
+        self.transport.transmit_output(n, self.timeout()).map_err(plain)?;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 pub struct Http {
     agent: Agent,
     down: Mutex<HashMap<String, Instant>>,
@@ -129,6 +192,19 @@ impl Http {
         }
         let agent = Agent::with_parts(config.build(), DefaultConnector::default(), Addresses);
         Ok(Http { agent, down: Mutex::default() })
+    }
+
+    /// A connection to the server of a `ws:` or `wss:` address, by way of the user's proxy like all others.
+    pub fn wire(&self, url: &str) -> Result<Wire> {
+        let slot = Arc::default();
+        let chain = DefaultConnector::default().chain(Keep(Arc::clone(&slot)));
+        let agent = Agent::with_parts(self.agent.config().clone(), chain, Addresses);
+        let failed = agent.get(url.replacen("ws", "http", 1)).call().err();
+        let transport = slot.lock().unwrap().take();
+        match transport {
+            Some(transport) => Ok(Wire { transport, wait: Duration::from_secs(10) }),
+            None => Err(failed.map_or(Error::Net("no connection".into()), Error::net)),
+        }
     }
 
     pub fn post_json(&self, url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value> {

@@ -1,0 +1,226 @@
+//! "Listen with friends": where a room is, on whose clock, and what to do about being off. No sound and no
+//! network here. Step 0 of the plan: nothing in the app uses it yet but `nadavoria --room`.
+
+pub mod link;
+pub mod probe;
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+
+/// A time on a device's own clock, in microseconds. Two devices' clocks have nothing in common.
+pub type Micros = i64;
+
+/// Answers kept to learn the host's clock from.
+const ANSWERS: usize = 10;
+/// How far two clocks may drift apart: 1 in this many.
+const DRIFT: Micros = 20_000;
+
+const FINE: f64 = 0.030;
+const CLOSE: f64 = 0.015;
+const FAR: f64 = 0.200;
+/// Half a percent, which shifts the pitch by under a tenth of a semitone.
+const BEND_PPM: i32 = 5000;
+/// After a jump the sound needs a moment to be steady.
+const QUIET: Micros = 1_000_000;
+/// How long the sound takes to start after a jump, until one was seen; measured on Windows.
+const LEAD: f64 = 0.25;
+/// Being later than this after a jump is a slow network, not a slow start.
+const SLOW: f64 = 1.5;
+
+/// How far the host's clock is ahead of this one.
+#[derive(Default)]
+pub struct Clock {
+    /// When it came, its round trip, and what it says.
+    answers: VecDeque<(Micros, Micros, Micros)>,
+}
+
+impl Clock {
+    /// A question sent at `asked` and answered at `back`, which the host got and answered at `there`.
+    pub fn answer(&mut self, asked: Micros, there: (Micros, Micros), back: Micros) {
+        let round = (back - asked) - (there.1 - there.0);
+        if round < 0 {
+            return;
+        }
+        if self.answers.len() == ANSWERS {
+            self.answers.pop_front();
+        }
+        self.answers.push_back((back, round, ((there.0 - asked) + (there.1 - back)) / 2));
+    }
+
+    /// The best answer is the one with the shortest way; an old one may have drifted.
+    pub fn ahead(&self, now: Micros) -> Option<Micros> {
+        self.answers.iter().min_by_key(|a| a.1 / 2 + (now - a.0) / DRIFT).map(|a| a.2)
+    }
+}
+
+/// Where the room is: `at` seconds into the song at `time` on the host's clock.
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Place {
+    pub at: f64,
+    pub time: Micros,
+    pub playing: bool,
+}
+
+impl Place {
+    pub fn at(&self, host_now: Micros) -> f64 {
+        if self.playing { self.at + (host_now - self.time) as f64 / 1e6 } else { self.at }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Do {
+    Nothing,
+    /// Play this much faster, in millionths.
+    Bend(i32),
+    /// Go to where the room is, and this many seconds further.
+    Jump(f64),
+}
+
+/// Keeps this player with the room.
+pub struct Follow {
+    bend: i32,
+    quiet_until: Micros,
+    jumped: bool,
+    /// How long the sound takes to start after a jump.
+    lead: f64,
+}
+
+impl Default for Follow {
+    fn default() -> Follow {
+        Follow { bend: 0, quiet_until: 0, jumped: false, lead: LEAD }
+    }
+}
+
+impl Follow {
+    /// `off` is how many seconds this player is ahead of the room.
+    pub fn look(&mut self, off: f64, now: Micros) -> Do {
+        if now < self.quiet_until {
+            return Do::Nothing;
+        }
+        if std::mem::take(&mut self.jumped) && off.abs() < SLOW {
+            self.lead = (self.lead - off).clamp(0.0, SLOW);
+        }
+        if off.abs() > FAR {
+            return Do::Jump(self.jump(now));
+        }
+        let bend = match self.bend {
+            0 if off.abs() > FINE => -BEND_PPM * off.signum() as i32,
+            // Close enough, or past it.
+            b if b != 0 && (off.abs() < CLOSE || (off > 0.0) == (b > 0)) => 0,
+            b => b,
+        };
+        if bend == self.bend {
+            return Do::Nothing;
+        }
+        self.bend = bend;
+        Do::Bend(bend)
+    }
+
+    /// The player goes to the room's place, for whatever reason. Says how much further to aim.
+    pub fn jump(&mut self, now: Micros) -> f64 {
+        (self.bend, self.jumped, self.quiet_until) = (0, true, now + QUIET);
+        self.lead
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const S: Micros = 1_000_000;
+
+    /// A question to a host whose clock is `ahead`, with these ways there and back.
+    fn ask(c: &mut Clock, at: Micros, ahead: Micros, there: Micros, back: Micros) {
+        let got = at + there + ahead;
+        c.answer(at, (got, got + 500), at + there + 500 + back);
+    }
+
+    #[test]
+    fn the_clock_is_learned_from_the_shortest_way() {
+        let mut c = Clock::default();
+        assert_eq!(c.ahead(0), None);
+        ask(&mut c, 0, 7 * S, 400_000, 140_000);
+        ask(&mut c, S, 7 * S, 141_000, 140_000);
+        ask(&mut c, 2 * S, 7 * S, 140_000, 900_000);
+        let off = c.ahead(3 * S).unwrap() - 7 * S;
+        assert!(off.abs() <= 500, "{off}");
+    }
+
+    #[test]
+    fn a_clock_behind_works_too() {
+        let mut c = Clock::default();
+        ask(&mut c, 50 * S, -40 * S, 20_000, 20_000);
+        assert_eq!(c.ahead(51 * S), Some(-40 * S));
+    }
+
+    #[test]
+    fn an_old_answer_gives_way_when_clocks_drift() {
+        let mut c = Clock::default();
+        ask(&mut c, 0, 0, 10_000, 10_000);
+        // An hour later, 50 millionths apart, over a slightly slower way.
+        ask(&mut c, 3600 * S, 180_000, 15_000, 15_000);
+        assert_eq!(c.ahead(3601 * S), Some(180_000));
+    }
+
+    #[test]
+    fn an_impossible_answer_is_left_out() {
+        let mut c = Clock::default();
+        c.answer(S, (0, 5 * S), 2 * S);
+        assert_eq!(c.ahead(2 * S), None);
+    }
+
+    #[test]
+    fn a_place_moves_only_while_playing() {
+        let p = Place { at: 10.0, time: 5 * S, playing: true };
+        assert_eq!(p.at(7 * S + S / 2), 12.5);
+        assert_eq!(Place { playing: false, ..p }.at(90 * S), 10.0);
+    }
+
+    #[test]
+    fn small_is_left_alone_and_medium_is_bent_until_close() {
+        let mut f = Follow::default();
+        assert_eq!(f.look(0.029, 0), Do::Nothing);
+        assert_eq!(f.look(-0.029, 0), Do::Nothing);
+        // Ahead: slower.
+        assert_eq!(f.look(0.031, 0), Do::Bend(-BEND_PPM));
+        assert_eq!(f.look(0.016, S), Do::Nothing);
+        assert_eq!(f.look(0.014, 2 * S), Do::Bend(0));
+        assert_eq!(f.look(0.020, 3 * S), Do::Nothing);
+        // Behind: faster, and it ends when the other side is reached at once.
+        assert_eq!(f.look(-0.199, 4 * S), Do::Bend(BEND_PPM));
+        assert_eq!(f.look(0.025, 5 * S), Do::Bend(0));
+    }
+
+    #[test]
+    fn far_off_is_one_jump_and_then_quiet() {
+        let mut f = Follow::default();
+        assert_eq!(f.look(-0.201, 0), Do::Jump(LEAD));
+        assert_eq!(f.look(-5.0, S / 2), Do::Nothing);
+        assert!(matches!(f.look(-5.0, 2 * S), Do::Jump(_)));
+    }
+
+    #[test]
+    fn a_jump_learns_how_long_the_start_takes() {
+        let mut f = Follow::default();
+        assert_eq!(f.look(-9.0, 0), Do::Jump(LEAD));
+        // It came in 0.25 s late, so the next jump aims that much further.
+        assert_eq!(f.look(-0.25, 4 * S), Do::Jump(LEAD + 0.25));
+        assert_eq!(f.look(0.01, 8 * S), Do::Nothing);
+        assert!((f.jump(9 * S) - LEAD - 0.24).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_slow_network_teaches_nothing() {
+        let mut f = Follow::default();
+        assert_eq!(f.look(-9.0, 0), Do::Jump(LEAD));
+        assert_eq!(f.look(-6.0, 4 * S), Do::Jump(LEAD));
+    }
+
+    #[test]
+    fn a_jump_ends_a_bend() {
+        let mut f = Follow::default();
+        assert_eq!(f.look(-0.1, 0), Do::Bend(BEND_PPM));
+        assert_eq!(f.look(-0.5, S), Do::Jump(LEAD));
+        assert_eq!(f.look(0.02, 5 * S), Do::Nothing);
+    }
+}

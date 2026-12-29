@@ -4,8 +4,8 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        Arc, Condvar, LazyLock, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed},
         mpsc::{Receiver, RecvTimeoutError, Sender, channel},
     },
     time::{Duration, Instant},
@@ -27,6 +27,8 @@ const REPORT_EVERY: Duration = Duration::from_millis(250);
 /// Silence longer than this shows as buffering.
 const PATIENCE: Duration = Duration::from_millis(400);
 const DEVICE_RETRY: Duration = Duration::from_secs(1);
+/// For `Shared::since`.
+const UNKNOWN: i64 = i64::MIN;
 
 /// What the engine and the sound card's callback share.
 #[derive(Default)]
@@ -35,6 +37,16 @@ pub struct Shared {
     /// Frames heard.
     played: AtomicU64,
     failed: AtomicBool,
+    /// How much faster to play, in millionths.
+    bend: AtomicI32,
+    /// When the first frame would have been heard, had the sound never stopped or been bent since: on `now_us`.
+    since: AtomicI64,
+}
+
+/// This device's own clock, in microseconds.
+pub fn now_us() -> i64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_micros() as i64
 }
 
 pub trait Output {
@@ -95,6 +107,10 @@ pub enum Cmd {
     Pause,
     Seek(Duration),
     Volume(f32),
+    /// Play this much faster, in millionths, until the next `Load` or `Seek`.
+    Bend(i32),
+    /// Whether to tell what is heard, for a room.
+    Tell(bool),
     Stop,
 }
 
@@ -109,6 +125,12 @@ pub enum Event {
         generation: u64,
         at: Duration,
     },
+    /// What the ear hears at `when`, the sound card's delay counted: `at` seconds. Only after `Cmd::Tell`.
+    Heard {
+        generation: u64,
+        at: f64,
+        when: i64,
+    },
     Buffering(bool),
     /// The end was heard, and nothing followed.
     Ended {
@@ -122,14 +144,96 @@ pub enum Event {
     },
 }
 
-/// Fills `out` from the ring, and with silence what is missing. Runs in the callback: it neither
-/// locks nor allocates.
-fn fill(ring: &mut rtrb::Consumer<f32>, shared: &Shared, out: &mut [f32]) {
-    let (got, missing) = ring.pop_partial_slice(out);
-    let volume = f32::from_bits(shared.volume.load(Relaxed));
-    got.iter_mut().for_each(|s| *s *= volume);
-    missing.fill(0.0);
-    shared.played.fetch_add(got.len() as u64 / 2, Relaxed);
+/// The callback's end of the ring. It neither locks nor allocates.
+pub struct Tap {
+    ring: rtrb::Consumer<f32>,
+    shared: Arc<Shared>,
+    rate: u32,
+    bent: Option<Bent>,
+}
+
+impl Tap {
+    pub fn new(rate: u32, ring: rtrb::Consumer<f32>, shared: Arc<Shared>) -> Tap {
+        Tap { ring, shared, rate, bent: None }
+    }
+
+    /// Fills `out`, which is heard after `delay`, from the ring, and with silence what is missing.
+    fn fill(&mut self, out: &mut [f32], delay: Duration) {
+        let before = self.shared.played.load(Relaxed);
+        let bend = self.shared.bend.load(Relaxed);
+        if bend != 0 && self.bent.is_none() {
+            self.bent = Bent::start(&mut self.ring);
+        }
+        let taken = match &mut self.bent {
+            None => {
+                let (got, missing) = self.ring.pop_partial_slice(out);
+                missing.fill(0.0);
+                got.len() as u64 / 2
+            }
+            Some(b) => b.fill(&mut self.ring, bend, out),
+        };
+        let volume = f32::from_bits(self.shared.volume.load(Relaxed));
+        out.iter_mut().for_each(|s| *s *= volume);
+        if taken > 0 {
+            let heard = now_us() + delay.as_micros() as i64;
+            self.shared.since.store(heard - (before as f64 * 1e6 / self.rate as f64) as i64, Relaxed);
+            self.shared.played.fetch_add(taken, Relaxed);
+        }
+    }
+}
+
+/// Plays between the samples, to be a little faster or slower. Once back at the usual speed it lands on a
+/// sample again, and hands on what the ring holds unchanged.
+/// shortcut: four points lose up to 0.6 dB at 10 kHz while bent, which lasts seconds; a longer filter if it is heard.
+struct Bent {
+    /// Four frames; the place is between the second and the third.
+    near: [[f32; 2]; 4],
+    phase: f64,
+    step: f64,
+}
+
+impl Bent {
+    fn start(ring: &mut rtrb::Consumer<f32>) -> Option<Bent> {
+        let mut f = [0.0; 6];
+        if ring.slots() < f.len() {
+            return None;
+        }
+        let _ = ring.pop_partial_slice(&mut f);
+        Some(Bent { near: [[f[0], f[1]], [f[0], f[1]], [f[2], f[3]], [f[4], f[5]]], phase: 0.0, step: 1.0 })
+    }
+
+    /// Returns the frames taken from the ring.
+    fn fill(&mut self, ring: &mut rtrb::Consumer<f32>, bend: i32, out: &mut [f32]) -> u64 {
+        if bend != 0 {
+            self.step = 1.0 + bend as f64 / 1e6;
+        }
+        let mut taken = 0;
+        for i in (0..out.len()).step_by(2) {
+            while self.phase >= 1.0 {
+                let mut frame = [0.0; 2];
+                if ring.slots() < 2 {
+                    out[i..].fill(0.0);
+                    return taken;
+                }
+                let _ = ring.pop_partial_slice(&mut frame);
+                self.near = [self.near[1], self.near[2], self.near[3], frame];
+                self.phase -= 1.0;
+                taken += 1;
+            }
+            let t = self.phase as f32;
+            for side in 0..2 {
+                let [a, b, c, d] = self.near.map(|f| f[side]);
+                out[i + side] =
+                    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
+            }
+            let was = self.phase.fract();
+            self.phase += self.step;
+            if bend == 0 && self.step != 1.0 && (self.phase.fract() - was).abs() > 0.5 {
+                (self.phase, self.step) = (self.phase.round(), 1.0);
+            }
+        }
+        taken
+    }
 }
 
 enum Msg {
@@ -152,8 +256,19 @@ impl Engine {
         let shared = Arc::new(Shared::default());
         shared.volume.store(1f32.to_bits(), Relaxed);
         let run = move || {
-            State { factory, on, to: own, shared, session: None, next: None, playing: false, buffering: false, ids: 0 }
-                .run(from)
+            State {
+                factory,
+                on,
+                to: own,
+                shared,
+                session: None,
+                next: None,
+                playing: false,
+                buffering: false,
+                tell: false,
+                ids: 0,
+            }
+            .run(from)
         };
         std::thread::Builder::new().name("engine".into()).spawn(run).expect("a thread");
         Engine { to }
@@ -216,6 +331,7 @@ struct State {
     next: Next,
     playing: bool,
     buffering: bool,
+    tell: bool,
     ids: u64,
 }
 
@@ -262,6 +378,8 @@ impl State {
                 self.playing = true;
                 if let Some(s) = &mut self.session {
                     s.heard_at = Instant::now();
+                    // It would count the pause as heard, until the card asks again.
+                    self.shared.since.store(UNKNOWN, Relaxed);
                     if let Some(o) = &s.output {
                         o.play();
                     }
@@ -283,6 +401,8 @@ impl State {
             }
             // Loudness is heard about as the square of the amplitude's scale.
             Cmd::Volume(v) => self.shared.volume.store((v * v).clamp(0.0, 1.0).to_bits(), Relaxed),
+            Cmd::Bend(by) => self.shared.bend.store(by, Relaxed),
+            Cmd::Tell(on) => self.tell = on,
             Cmd::Stop => {
                 (self.session, self.next, self.playing) = (None, None, false);
                 self.buffer(false);
@@ -364,6 +484,20 @@ impl State {
         }
     }
 
+    /// Only while sound comes: what is heard goes on by the clock.
+    fn tell(&self) {
+        if let Some(s) = self.session.as_ref().filter(|_| self.tell) {
+            let since = self.shared.since.load(Relaxed);
+            if since == UNKNOWN {
+                return;
+            }
+            let when = now_us();
+            let since = when - since;
+            let at = s.base.as_secs_f64() + since as f64 / 1e6 - s.base_frame as f64 / s.rate as f64;
+            (self.on)(Event::Heard { generation: s.generation, at, when });
+        }
+    }
+
     /// Looks after the output while playing.
     fn tick(&mut self) {
         let Some(s) = &mut self.session else { return };
@@ -423,6 +557,7 @@ impl State {
             self.buffer(false);
             if due {
                 self.report();
+                self.tell();
             }
         } else if s.heard_at.elapsed() > PATIENCE {
             self.buffer(true);
@@ -529,6 +664,11 @@ impl Work {
 
 /// The default sound card, whichever that is at the time.
 pub fn cpal_output() -> OutputFactory {
+    card(None)
+}
+
+/// With `side`, both channels go to that one: two copies on one computer can then be told apart in a recording.
+pub fn card(side: Option<usize>) -> OutputFactory {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     struct Card {
@@ -559,14 +699,23 @@ pub fn cpal_output() -> OutputFactory {
         }
     }
 
-    Box::new(|rate, mut ring, shared| {
+    Box::new(move |rate, ring, shared| {
         let device = cpal::default_host().default_output_device().ok_or(Error::Refused("No sound device".into()))?;
         let config = cpal::StreamConfig { channels: 2, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
-        let (ours, theirs) = (shared.clone(), shared.clone());
+        let (mut tap, theirs) = (Tap::new(rate, ring, shared.clone()), shared.clone());
         let stream = device
             .build_output_stream(
                 config,
-                move |out: &mut [f32], _: &cpal::OutputCallbackInfo| fill(&mut ring, &ours, out),
+                move |out: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let t = info.timestamp();
+                    tap.fill(out, t.playback.duration_since(t.callback));
+                    if let Some(side) = side {
+                        out.chunks_exact_mut(2).for_each(|f| {
+                            let both = (f[0] + f[1]) / 2.0;
+                            (f[side], f[1 - side]) = (both, 0.0);
+                        });
+                    }
+                },
                 move |e| {
                     log::line(&format!("sound output: {e}"));
                     theirs.failed.store(true, Relaxed);
@@ -618,7 +767,7 @@ pub mod fake {
 
     /// A sound card that plays 20 times too fast.
     pub fn output(c: Arc<Card>) -> OutputFactory {
-        Box::new(move |rate, mut ring, shared| {
+        Box::new(move |rate, ring, shared| {
             c.rates.lock().unwrap().push(rate);
             if c.refuse.load(Relaxed) > 0 {
                 c.refuse.fetch_sub(1, Relaxed);
@@ -627,6 +776,7 @@ pub mod fake {
             c.paused.store(true, Relaxed);
             let gone = Arc::new(AtomicBool::new(false));
             let (card, sh, g) = (c.clone(), shared.clone(), gone.clone());
+            let mut tap = Tap::new(rate, ring, shared.clone());
             std::thread::spawn(move || {
                 let mut last = Instant::now();
                 while !g.load(Relaxed) {
@@ -638,7 +788,7 @@ pub mod fake {
                     }
                     let before = sh.played.load(Relaxed);
                     let mut buf = vec![0.0; n * 2];
-                    fill(&mut ring, &sh, &mut buf);
+                    tap.fill(&mut buf, Duration::ZERO);
                     let new = (sh.played.load(Relaxed) - before) as usize;
                     let mut heard = card.heard.lock().unwrap();
                     heard.extend_from_slice(&buf[..new * 2]);
@@ -708,6 +858,115 @@ mod tests {
     }
     fn near(a: f64, b: f64, by: f64) {
         assert!((a - b).abs() <= by, "{a} is not {b}");
+    }
+
+    /// A tap on `frames` frames of a 1 kHz tone, whose right channel is upside down.
+    fn tap(frames: usize) -> (Tap, Vec<f32>) {
+        let tone: Vec<f32> =
+            (0..frames).map(|i| (i as f32 * std::f32::consts::TAU / 48.0).sin() * 0.5).flat_map(|s| [s, -s]).collect();
+        let (mut p, c) = rtrb::RingBuffer::new(tone.len());
+        let _ = p.push_partial_slice(&tone);
+        let shared = Shared { volume: 1f32.to_bits().into(), ..Shared::default() };
+        (Tap::new(48000, c, Arc::new(shared)), tone)
+    }
+    fn pour(t: &mut Tap, frames: usize) -> Vec<f32> {
+        let mut all = vec![];
+        while all.len() < frames * 2 {
+            let mut out = vec![9.0; 960.min(frames * 2 - all.len())];
+            t.fill(&mut out, Duration::ZERO);
+            all.extend(out);
+        }
+        all
+    }
+
+    #[test]
+    fn unbent_sound_is_handed_on_unchanged() {
+        let (mut t, tone) = tap(4800);
+        assert_eq!(pour(&mut t, 4800), tone);
+        assert_eq!(pour(&mut t, 10), [0.0; 20]);
+        assert_eq!(t.shared.played.load(Relaxed), 4800);
+    }
+
+    #[test]
+    fn a_bend_takes_more_or_less_and_does_not_click() {
+        for bend in [5000, -5000] {
+            let (mut t, _) = tap(60000);
+            pour(&mut t, 480);
+            t.shared.bend.store(bend, Relaxed);
+            let out = pour(&mut t, 48000);
+            let taken = t.shared.played.load(Relaxed) as f64 - 480.0;
+            near(taken, 48000.0 * (1.0 + bend as f64 / 1e6), 4.0);
+            // No step is steeper than the tone itself can be.
+            let most = out.windows(3).map(|w| (w[2] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(most < 0.5 * std::f32::consts::TAU / 48.0 * 1.02, "{most}");
+            assert!(out.chunks(2).all(|f| f[0] == -f[1]));
+        }
+    }
+
+    #[test]
+    fn after_a_bend_the_samples_are_the_songs_own_again() {
+        for bend in [5000, -5000] {
+            let (mut t, tone) = tap(20000);
+            t.shared.bend.store(bend, Relaxed);
+            pour(&mut t, 4800);
+            t.shared.bend.store(0, Relaxed);
+            pour(&mut t, 480);
+            let out = pour(&mut t, 48);
+            assert!(tone.windows(96).step_by(2).any(|w| w == out), "{bend}");
+        }
+    }
+
+    #[test]
+    fn a_dry_ring_is_silence_while_bent_too() {
+        let (mut t, _) = tap(100);
+        t.shared.bend.store(5000, Relaxed);
+        let out = pour(&mut t, 480);
+        assert!(out[220..].iter().all(|s| *s == 0.0));
+        assert_eq!(t.shared.played.load(Relaxed), 97);
+    }
+
+    #[test]
+    fn what_is_heard_lags_by_the_cards_delay() {
+        let (mut t, _) = tap(9600);
+        let mut out = [0.0; 9600];
+        t.fill(&mut out, Duration::from_millis(80));
+        t.fill(&mut out, Duration::from_millis(80));
+        // The second 100 ms begin to be heard in 80 ms, so now it is at 20 ms.
+        near((now_us() - t.shared.since.load(Relaxed)) as f64, 20_000.0, 2_000.0);
+    }
+
+    #[test]
+    fn it_tells_what_is_heard_only_when_asked() {
+        let r = rig();
+        let told = |r: &Rig| r.count(|e| matches!(e, Event::Heard { .. }));
+        let t = tone("webm");
+        r.load(1, &t, 0.0, true);
+        r.e.send(Cmd::Next(Some((2, t))));
+        wait_for("a position", || r.positions().len() > 1);
+        assert_eq!(told(&r), 0);
+        r.e.send(Cmd::Tell(true));
+        wait_for("what is heard", || told(&r) > 0);
+    }
+
+    #[test]
+    fn a_pause_does_not_count_as_heard() {
+        let r = rig();
+        let t = tone("webm");
+        r.load(1, &t, 0.0, true);
+        r.e.send(Cmd::Next(Some((2, t))));
+        r.e.send(Cmd::Tell(true));
+        wait_for("a position", || r.positions().len() > 1);
+        r.e.send(Cmd::Pause);
+        std::thread::sleep(Duration::from_millis(1500));
+        r.log.lock().unwrap().clear();
+        r.e.send(Cmd::Play);
+        wait_for("what is heard", || r.count(|e| matches!(e, Event::Heard { .. })) > 0);
+        let log = r.log.lock().unwrap();
+        // It is told right after the position.
+        let i = log.iter().position(|e| matches!(e, Event::Heard { .. })).unwrap();
+        let [Event::Position { at: handed, .. }, Event::Heard { at, .. }] = &log[i - 1..=i] else { panic!("{log:?}") };
+        // The card is 20 times too fast, so this is no more than near.
+        near(*at, handed.as_secs_f64(), 1.0);
     }
 
     #[test]

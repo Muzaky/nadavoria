@@ -23,6 +23,8 @@ lindera = { version = "7.4.3", default-features = false, features = ["mmap"] }
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 svgtypes = "0.16"
 flate2 = "1"
+# A room of "Listen with friends"; TLS is ureq's.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 unicode-normalization = "0.1"
 
 [features]
@@ -49,7 +51,7 @@ jni = "0.22"
 [workspace]
 members = ["android/app"]
 default-members = ["."]
-exclude = ["android/slint-backend"]
+exclude = ["android/slint-backend", "pipe"]
 
 # Slint's own, with the software renderer in place of Skia.
 [patch.crates-io]

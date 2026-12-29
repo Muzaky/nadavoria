@@ -764,6 +764,7 @@ impl Player {
                 }
                 self.plan(&mut i);
             }
+            Event::Heard { .. } => return,
             Event::Buffering(on) => i.waiting = on,
             Event::Ended { generation } => {
                 if generation != i.generation {
