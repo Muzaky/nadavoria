@@ -11,6 +11,7 @@ rustup installs the right Rust version by itself.
 ```powershell
 git clone https://github.com/stakova/nadavoria.git
 cd nadavoria
+git config core.hooksPath .githooks
 cargo run
 ```
 
@@ -19,6 +20,14 @@ To keep your own settings and music out of it, give the copy you work on a folde
 ```powershell
 $env:NADA_DATA = "$env:TEMP\nadavoria-dev"; cargo run
 ```
+
+## Commit messages
+
+Commits, and the titles of pull requests, follow
+[Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/#summary): `type(scope): description`, for example
+`fix(lyrics): keep the line in sight after a seek`. The scope may be left out, and `!` before the colon marks a
+breaking change. The types are feat, fix, docs, style, refactor, perf, test, build, ci, chore and revert. The
+`git config` line above makes git check this before it commits, and CI checks it again.
 
 ## Before you open a pull request
 

@@ -49,6 +49,7 @@ tests/live.rs             network suite, only with NADAVORIA_LIVE=1
 docs/superpowers/plans/   the implementation plan
 scripts/                  android.py (the APK, without Gradle), measure.ps1 (memory, CPU, size), install.ps1, notices.py (THIRD-PARTY-NOTICES.txt),
                           release.ps1 (the exe and installer/nadavoria.iss, into target/dist)
+.githooks/commit-msg      refuses a message that is not a Conventional Commit; ci.yml runs it too
 .github/workflows/        ci.yml; release.yml: a pushed tag v<version> becomes a draft release with files built there, signed
                           by SignPath once the variable SIGNPATH_ORGANIZATION_ID and secret SIGNPATH_API_TOKEN are set;
                           with the secrets ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD also nadavoria.apk
@@ -129,7 +130,12 @@ change to the painter, check all of `out/*.theme` again.
    backoff) before building UI.
 4. `src/ui/` never talks to YouTube itself (thumbnails aside): it goes through `player`,
    `catalog`, `account`, `cache` and `lyrics`. No local port is opened.
-5. Work task by task from the plan. Commit after each. Run `cargo test` and clippy before each
+5. Every commit is a [Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/#summary), whoever makes it
+   (user, session or agent), here and in `nadavoria-themes`: `type(scope): description`, with a type out of feat, fix,
+   docs, style, refactor, perf, test, build, ci, chore, revert, and `!` for a breaking change. A release is
+   `chore(release): 1.2.3`. `.githooks/commit-msg` refuses others and CI checks again; a clone switches it on with
+   `git config core.hooksPath .githooks`. Never go around it with `--no-verify`.
+   Work task by task from the plan. Commit after each. Run `cargo test` and clippy before each
    commit; the live suite is gated on `NADAVORIA_LIVE=1`.
 6. When something breaks after a YouTube-side change, run `nadavoria --selftest` first: it prints which
    client answered, the chosen itag/bitrate, and whether the last-byte check passed.
