@@ -1,6 +1,10 @@
 # The pipe
 
-Joins the apps of a "Listen with friends" room and passes bytes on. It holds no room, no song and no name.
+Joins the apps of a "Listen with friends" room and passes bytes on. What it passes on is
+encrypted between the apps, so it knows no song and no name. It also shows the page of an invite, `/<code>`, whose button opens
+the app.
+
+It keeps nothing on disk. When it starts again, the host's app brings its room back with the same code.
 
 Build it for a Linux server from any system (`rustup target add x86_64-unknown-linux-musl` once):
 

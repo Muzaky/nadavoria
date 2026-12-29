@@ -4,7 +4,8 @@
 //! Text messages are for the pipe itself, binary ones are passed on:
 //! - first `{"open":true}` or `{"join":"K7P2MX"}`; the answer is `{"code":…,"token":…}`, `{"in":n}` or `{"no":why}`
 //! - the host hears `{"came":n}` and `{"left":n}`
-//! - a host that lost its connection comes back with `{"open":true,"code":…,"token":…}` and hears `"here":[n…]`, too
+//! - a host that lost its connection comes back with `{"open":true,"code":…,"token":…}` and hears `"here":[n…]`, too;
+//!   the others hear `{"new":true}`. After a restart of the pipe this opens the same room again
 //! - a friend says `{"in":true}` once it takes part: only such a one can become the host
 //! - when the host stays away, the friend who is there longest hears `{"host":true,"code":…,"token":…,"here":[n…]}`,
 //!   and the others `{"new":true}`
@@ -118,6 +119,16 @@ impl All {
         }
     }
 
+    fn open(&mut self, code: String, token: String, host: &Sender<Message>) -> (Seat, Value) {
+        self.ids += 1;
+        let answer = json!({ "code": code, "token": token, "here": [] });
+        self.codes.insert(code.clone(), self.ids);
+        let host = (0, Some(host.clone()));
+        let room = Room { code, token, host, away: Instant::now(), friends: BTreeMap::new(), last: 0 };
+        self.rooms.insert(self.ids, room);
+        (Seat { room: self.ids, number: 0 }, answer)
+    }
+
     fn end(&mut self, id: u64) {
         if let Some(room) = self.rooms.remove(&id) {
             self.codes.remove(&room.code);
@@ -195,19 +206,20 @@ fn sit(
     let back = hello["token"].as_str();
     if hello["open"] == true && back.is_none() {
         let (code, token) = (all.new_code(), random(TOKEN));
-        all.ids += 1;
-        let id = all.ids;
-        let answer = json!({ "code": code, "token": token });
-        all.codes.insert(code.clone(), id);
-        let host = (0, Some(me.clone()));
-        all.rooms.insert(id, Room { code, token, host, away: Instant::now(), friends: BTreeMap::new(), last: 0 });
-        return Ok((Seat { room: id, number: 0 }, answer));
+        return Ok(all.open(code, token, me));
     }
     if all.wrong.get(&from).is_some_and(|w| w.len() >= limits.wrong_codes) {
         return Err("wait");
     }
     let wanted = hello[if back.is_some() { "code" } else { "join" }].as_str().ok_or("hello")?;
-    let Some(id) = all.codes.get(wanted).copied() else {
+    let id = all.codes.get(wanted).copied();
+    if let (None, Some(token)) = (id, back) {
+        let fits = |s: &str, long| s.len() == long && s.bytes().all(|b| LETTERS.contains(&b));
+        if fits(wanted, CODE) && fits(token, TOKEN) {
+            return Ok(all.open(wanted.into(), token.into(), me));
+        }
+    }
+    let Some(id) = id else {
         all.wrong.entry(from).or_default().push(Instant::now());
         return Err("code");
     };
@@ -221,6 +233,7 @@ fn sit(
         room.last = number;
         // The old connection may not know yet that it is over; without a way in, it ends.
         room.host = (number, Some(me.clone()));
+        room.friends.retain(|_, f| f.to.try_send(text(json!({ "new": true }))).is_ok());
         return Ok((Seat { room: id, number }, json!({ "code": room.code, "token": room.token, "here": room.here() })));
     }
     if room.friends.len() + 1 >= limits.in_room {
@@ -463,7 +476,7 @@ async fn main() {
     let address = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8770".into());
     match TcpListener::bind(&address).await {
         Ok(listener) => {
-            println!("listening on {address}");
+            println!("listening on {}", listener.local_addr().map_or(address, |a| a.to_string()));
             serve(listener, Shared::default(), LIMITS).await;
         }
         Err(e) => {
@@ -615,10 +628,26 @@ mod tests {
         assert_eq!(wrong, json!({ "no": "taken" }));
         let (mut host, v) = say(&url, json!({ "open": true, "code": code, "token": token })).await;
         assert_eq!(v, json!({ "code": code, "token": token, "here": [1] }));
+        assert_eq!(word(&mut a).await, json!({ "new": true }));
         host.send(Message::binary(b"\0\0again".to_vec())).await.unwrap();
         assert_eq!(bytes(&mut a).await, b"again");
         a.send(Message::binary(b"hi".to_vec())).await.unwrap();
         assert_eq!(bytes(&mut host).await, b"\0\x01hi");
+    }
+
+    #[tokio::test]
+    async fn after_a_restart_the_host_opens_the_same_room() {
+        let (first, _) = pipe(LIMITS).await;
+        let key = say(&first, json!({ "open": true })).await.1;
+        let (url, _) = pipe(LIMITS).await;
+        let again = json!({ "open": true, "code": key["code"], "token": key["token"] });
+        let (_host, v) = say(&url, again).await;
+        assert_eq!(v, key);
+        assert_eq!(say(&url, json!({ "join": key["code"] })).await.1, json!({ "in": 1 }));
+        for (code, token) in [("K7P2MX", "x"), ("<b>", key["token"].as_str().unwrap())] {
+            let odd = json!({ "open": true, "code": code, "token": token });
+            assert_eq!(say(&url, odd).await.1, json!({ "no": "code" }));
+        }
     }
 
     #[tokio::test]
