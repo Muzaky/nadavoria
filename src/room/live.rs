@@ -1010,12 +1010,13 @@ mod tests {
             self.room.view().people.iter().find(|p| p.name == name).map(|p| p.how)
         }
         fn in_step(&self, with: &App, name: &str) {
+            // What the players say is up to a quarter of a second old. After a jump the host's says so before it is
+            // heard, and only then does the room hear of it.
+            let off = || self.rig.p.snapshot().position_s - with.rig.p.snapshot().position_s;
             wait_for("being in step", || {
-                self.plays() != "" && self.plays() == with.plays() && with.how(name) == Some(How::InStep)
+                let same = self.plays() != "" && self.plays() == with.plays() && off().abs() < 0.4;
+                same && with.how(name) == Some(How::InStep)
             });
-            // What the players say is up to a quarter of a second old.
-            let off = self.rig.p.snapshot().position_s - with.rig.p.snapshot().position_s;
-            assert!(off.abs() < 0.4, "{off}");
         }
     }
 

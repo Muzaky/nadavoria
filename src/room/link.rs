@@ -1,7 +1,7 @@
 //! The app's connection to the pipe: a WebSocket through the same proxy and certificates as everything else.
 //! What the apps say to each other is sealed before it gets here.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket, protocol::WebSocketConfig};
@@ -12,6 +12,8 @@ use crate::{
 };
 
 const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the last word may take.
+const GOODBYE: Duration = Duration::from_secs(1);
 const LONGEST: usize = 64 << 10;
 
 /// What gives a room back to its host.
@@ -132,16 +134,27 @@ impl Link {
 
     /// The host ends the room.
     pub fn end(&mut self) -> Result<()> {
-        self.ask(json!({ "end": true }))
+        self.last(json!({ "end": true }))
     }
 
     /// The host goes, and leaves the room to the next.
     pub fn hand_over(&mut self) -> Result<()> {
-        self.ask(json!({ "go": true }))
+        self.last(json!({ "go": true }))
     }
 
     fn ask(&mut self, what: Value) -> Result<()> {
         self.socket.send(Message::text(what.to_string())).map_err(gone)
+    }
+
+    /// The last word. It waits for the pipe to hang up: a connection that is dropped with something unread in it is cut,
+    /// and what was said just before is lost.
+    fn last(&mut self, what: Value) -> Result<()> {
+        self.ask(what)?;
+        self.socket.close(None).map_err(gone)?;
+        self.socket.get_mut().wait = GOODBYE;
+        let start = Instant::now();
+        while start.elapsed() < GOODBYE && self.socket.read().is_ok() {}
+        Ok(())
     }
 
     /// What came within `wait`. Something that makes no sense is left out.
