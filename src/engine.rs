@@ -18,6 +18,7 @@ use crate::{
     formats::Container,
     live::Live,
     log,
+    rate::Rate,
 };
 
 /// Sound held ready, in milliseconds.
@@ -544,7 +545,7 @@ impl State {
             let generation = self.session.take().map_or(0, |s| s.generation);
             self.buffer(false);
             match self.next.take() {
-                // Of another rate, or not there in time.
+                // Not there in time.
                 Some((generation, track)) => self.start(generation, Sound::File(track), Duration::ZERO, false),
                 None => (self.on)(Event::Ended { generation }),
             }
@@ -595,16 +596,30 @@ impl Work {
         let rate = decoder.rate();
         let (mut ring, consumer) = rtrb::RingBuffer::new(rate as usize * RING_MS / 1000 * 2);
         let _ = self.to.send(Msg::Ready(self.id, rate, consumer, at));
-        let mut buf = vec![];
+        let (mut buf, mut turned) = (vec![], vec![]);
+        // For a song that follows one of another rate.
+        let mut turn: Option<Rate> = None;
         loop {
-            while decoder.next(&mut buf)? {
-                self.push(&mut ring, &buf)?;
-                self.line.0.lock().unwrap().written += buf.len() as u64 / 2;
+            loop {
+                let more = decoder.next(&mut buf)?;
+                if let Some(t) = &mut turn {
+                    turned.clear();
+                    if more { t.turn(&buf, &mut turned) } else { t.end(&mut turned) }
+                }
+                let sound = if turn.is_some() { &turned } else { &buf };
+                if more || turn.is_some() {
+                    self.push(&mut ring, sound)?;
+                    self.line.0.lock().unwrap().written += sound.len() as u64 / 2;
+                }
+                if !more {
+                    break;
+                }
             }
             if let Some(why) = self.track.failure() {
                 return Err(Error::Refused(why));
             }
-            decoder = self.follow(rate)?;
+            decoder = self.follow()?;
+            turn = (decoder.rate() != rate).then(|| Rate::new(decoder.rate(), rate));
         }
     }
 
@@ -625,9 +640,8 @@ impl Work {
         }
     }
 
-    /// Waits at the end of a track for one to go on with, opened. The engine takes over when the
-    /// next track cannot follow in the same ring.
-    fn follow(&mut self, rate: u32) -> Result<Decoder> {
+    /// Waits at the end of a track for one to go on with, opened.
+    fn follow(&mut self) -> Result<Decoder> {
         let line = self.line.clone();
         let mut l = line.0.lock().unwrap();
         l.done = true;
@@ -647,7 +661,6 @@ impl Work {
             l = line.0.lock().unwrap();
             if l.next.as_ref().is_some_and(|n| n.0 == generation)
                 && let Ok(d) = opened
-                && d.rate() == rate
             {
                 l.next = None;
                 l.done = false;
@@ -1008,14 +1021,14 @@ mod tests {
     }
 
     #[test]
-    fn another_rate_reopens_the_output() {
+    fn another_rate_follows_without_a_gap_too() {
         let r = rig();
         r.load(1, &tone("webm"), 10.0, true);
         r.e.send(Cmd::Next(Some((2, tone("m4a")))));
         wait_for("the end", || r.ended() == 1);
         assert!(r.started(2));
-        near(r.heard(), 2.0 * 48000.0 + 12.0 * 44100.0, 5000.0);
-        assert_eq!(*r.card.rates.lock().unwrap(), [48000, 44100]);
+        near(r.heard(), 14.0 * 48000.0, 5000.0);
+        assert_eq!(*r.card.rates.lock().unwrap(), [48000]);
     }
 
     #[test]

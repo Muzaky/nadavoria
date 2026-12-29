@@ -18,9 +18,12 @@ const DRIFT: Micros = 20_000;
 
 const FINE: f64 = 0.030;
 const CLOSE: f64 = 0.015;
-const FAR: f64 = 0.200;
+const FAR: f64 = 0.100;
+/// So many jumps in a row may miss; on a player that starts now sooner, now later, `ROUGH` is far after that.
+const TRIES: u32 = 3;
+const ROUGH: f64 = 0.200;
 /// Half a percent, which shifts the pitch by under a tenth of a semitone.
-const BEND_PPM: i32 = 5000;
+const BEND_PPM: i32 = 2500;
 /// After a jump the sound needs a moment to be steady.
 const QUIET: Micros = 1_000_000;
 /// How long the sound takes to start after a jump, until one was seen; measured on Windows.
@@ -94,6 +97,8 @@ pub struct Follow {
     bend: i32,
     quiet_until: Micros,
     jumped: bool,
+    /// Jumps since it was last near.
+    tries: u32,
     /// Since when another song plays here than in the room.
     apart: Option<Micros>,
     /// How long the sound takes to start after a jump.
@@ -102,7 +107,7 @@ pub struct Follow {
 
 impl Default for Follow {
     fn default() -> Follow {
-        Follow { bend: 0, quiet_until: 0, jumped: false, apart: None, lead: LEAD }
+        Follow { bend: 0, quiet_until: 0, jumped: false, tries: 0, apart: None, lead: LEAD }
     }
 }
 
@@ -115,8 +120,11 @@ impl Follow {
         if std::mem::take(&mut self.jumped) && off.abs() < SLOW {
             self.lead = (self.lead - off).clamp(0.0, SLOW);
         }
-        if off.abs() > FAR {
+        if off.abs() > if self.tries < TRIES { FAR } else { ROUGH } {
             return Do::Jump(self.jump(now));
+        }
+        if off.abs() <= FAR {
+            self.tries = 0;
         }
         let bend = match self.bend {
             0 if off.abs() > FINE => -BEND_PPM * off.signum() as i32,
@@ -147,6 +155,7 @@ impl Follow {
     /// The player goes to the room's place, for whatever reason. Says how much further to aim.
     pub fn jump(&mut self, now: Micros) -> f64 {
         (self.bend, self.jumped, self.apart, self.quiet_until) = (0, true, None, now + QUIET);
+        self.tries += 1;
         self.lead
     }
 }
@@ -214,16 +223,29 @@ mod tests {
         assert_eq!(f.look(0.014, 2 * S), Do::Bend(0));
         assert_eq!(f.look(0.020, 3 * S), Do::Nothing);
         // Behind: faster, and it ends when the other side is reached at once.
-        assert_eq!(f.look(-0.199, 4 * S), Do::Bend(BEND_PPM));
+        assert_eq!(f.look(-0.099, 4 * S), Do::Bend(BEND_PPM));
         assert_eq!(f.look(0.025, 5 * S), Do::Bend(0));
     }
 
     #[test]
     fn far_off_is_one_jump_and_then_quiet() {
         let mut f = Follow::default();
-        assert_eq!(f.look(-0.201, 0), Do::Jump(LEAD));
+        assert_eq!(f.look(-0.101, 0), Do::Jump(LEAD));
         assert_eq!(f.look(-5.0, S / 2), Do::Nothing);
         assert!(matches!(f.look(-5.0, 2 * S), Do::Jump(_)));
+    }
+
+    #[test]
+    fn a_player_that_starts_unevenly_is_not_sent_about_for_ever() {
+        let mut f = Follow::default();
+        for i in 0..3 {
+            assert!(matches!(f.look(if i % 2 == 0 { -0.15 } else { 0.15 }, i * 2 * S), Do::Jump(_)));
+        }
+        assert_eq!(f.look(0.15, 6 * S), Do::Bend(-BEND_PPM));
+        assert!(matches!(f.look(0.3, 7 * S), Do::Jump(_)));
+        // Once it was near, 0.15 s is far again.
+        assert_eq!(f.look(0.01, 9 * S), Do::Nothing);
+        assert!(matches!(f.look(0.15, 10 * S), Do::Jump(_)));
     }
 
     #[test]

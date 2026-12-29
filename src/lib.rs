@@ -23,6 +23,7 @@ pub mod pack;
 pub mod parse;
 pub mod player;
 pub mod queue;
+pub mod rate;
 pub mod resolver;
 pub mod romaji;
 pub mod room;
