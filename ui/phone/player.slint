@@ -1,0 +1,424 @@
+import { Theme } from "../theme.slint";
+import { Backend, Nav, Now, Phone, Prefs, Sleep } from "../state.slint";
+import { Cover, Mark, Swap } from "../controls.slint";
+import { Glyph, Sign } from "icons.slint";
+
+// A sign that a finger can hit. It shows the press, as there is no pointer to hover.
+component Tap inherits Rectangle {
+    in property <Sign> sign;
+    in property <string> label;
+    in property <color> ink: Theme.text;
+    in property <length> size: 24px;
+    in property <color> ground: transparent;
+    // Under the sign of a switch that is on.
+    in property <bool> dot;
+    in property <string> note;
+    in property <float> glyph-opacity: 1;
+    callback clicked;
+    width: root.note == "" ? 48px : words.preferred-width + 52px;
+    height: 48px;
+    border-radius: self.height / 2;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    // With a note the lit ground is slimmer than what can be hit.
+    Rectangle {
+        y: root.note == "" ? 0px : 6px;
+        height: root.height - 2 * self.y;
+        border-radius: self.height / 2;
+        background: root.ground;
+    }
+    Rectangle {
+        border-radius: root.border-radius;
+        background: touch.pressed ? Theme.pressed : transparent;
+    }
+    Glyph {
+        x: root.note == "" ? (root.width - self.width) / 2 : 14px;
+        y: (root.height - self.height) / 2;
+        sign: root.sign;
+        ink: root.ink;
+        size: root.size;
+        opacity: root.glyph-opacity;
+    }
+    words := Text {
+        x: 44px;
+        height: root.height;
+        text: root.note;
+        color: root.ink;
+        font-size: 12px;
+        font-weight: 600;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+    if root.dot: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.height - 8px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: root.ink;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+// The line of the song. It tells the new place when the finger lets go, not before.
+component Progress inherits Rectangle {
+    property <float> held;
+    property <float> shown: touch.pressed ? root.held
+        : Now.duration > 0 ? clamp(Now.position / Now.duration, 0, 1) : 0;
+    height: 48px;
+    accessible-role: slider;
+    accessible-label: "Position";
+    accessible-value: Now.position-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+    accessible-action-increment => { Backend.seek(min(Now.duration, Now.position + 5)); }
+    accessible-action-decrement => { Backend.seek(max(0, Now.position - 5)); }
+    Rectangle {
+        y: 18px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.text.with-alpha(0.18);
+        Rectangle {
+            x: 0;
+            width: parent.width * root.shown;
+            border-radius: 2px;
+            background: Theme.accent;
+        }
+    }
+    Rectangle {
+        property <length> side: touch.pressed ? 18px : 12px;
+        x: root.width * root.shown - self.side / 2;
+        y: 20px - self.side / 2;
+        width: self.side;
+        height: self.side;
+        border-radius: self.side / 2;
+        background: Theme.text;
+    }
+    if !touch.pressed: Text {
+        x: 0;
+        y: 30px;
+        text: Now.position-text;
+        color: Theme.dim;
+        font-size: 12px;
+    }
+    if !touch.pressed: Text {
+        x: root.width - self.width;
+        y: 30px;
+        text: Now.duration-text;
+        color: Theme.dim;
+        font-size: 12px;
+    }
+    if touch.pressed: Text {
+        x: clamp(root.width * root.held - self.width / 2, 0px, root.width - self.width);
+        y: 30px;
+        text: Backend.time(root.held * Now.duration);
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+    }
+    touch := TouchArea {
+        enabled: Now.duration > 0;
+        function at() -> float { clamp(self.mouse-x / root.width, 0, 1) }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.held = self.at(); }
+            if e.kind == PointerEventKind.up { Backend.seek(self.at() * Now.duration); }
+        }
+        moved => { root.held = self.at(); }
+    }
+}
+
+// What plays, over the whole screen. It comes from below and follows a finger back down.
+export component PlayerView inherits Rectangle {
+    in property <length> head;
+    in property <length> foot;
+    callback sleep();
+
+    property <bool> wide: root.width > root.height;
+    property <bool> short: root.height < 700px;
+    property <length> pad: root.width < 360px ? 20px : 24px;
+    // Between the rows of controls.
+    property <length> gap: root.wide || root.short ? 4px : clamp(root.height * 0.024, 12px, 28px);
+    property <length> titles: max(56px, Theme.text-size * 3.5);
+
+    // The rows of controls, from the bottom up.
+    property <length> extras-y: root.height - root.foot - (root.wide || root.short ? 8px : 16px) - 48px;
+    property <length> transport-y: root.extras-y - root.gap - 72px;
+    property <length> line-y: root.transport-y - root.gap - 48px;
+    property <length> titles-y: root.line-y - (root.short || root.wide ? 0px : 8px) - root.titles;
+
+    // A low screen on its side has no room over the title: the arrow goes left of the cover.
+    property <bool> tight: root.wide && root.titles-y < root.head + 52px;
+    // The cover: over the controls, or left of them.
+    property <length> over: root.titles-y - root.gap - root.head - 56px;
+    property <length> side: max(0px, root.wide ? min(root.height - root.head - root.foot - 32px, root.width * 0.45 - (root.tight ? 40px : 0px))
+        : min(root.width - 2 * root.pad, root.over - 16px));
+    property <length> cover-x: root.wide ? root.pad + (root.tight ? 40px : 0px) : (root.width - root.side) / 2;
+    property <length> cover-y: root.wide ? root.head + (root.height - root.head - root.foot - root.side) / 2
+        : root.head + 56px + (root.over - root.side) / 2;
+    // The column of the controls.
+    property <length> cx: root.wide ? root.cover-x + root.side + 32px : root.pad;
+    property <length> cw: root.width - root.cx - root.pad;
+
+    // 0 the drag has no direction yet, 1 sideways, 2 up or down.
+    property <int> axis;
+    property <length> drag-x: hand.current-position.x - hand.pressed-position.x;
+    property <length> drag-y: hand.current-position.y - hand.pressed-position.y;
+    property <length> pulled: hand.swiping && root.axis == 2 ? max(0px, root.drag-y) : 0px;
+    animate pulled { duration: hand.swiping ? 0ms : Theme.travel; easing: ease-out; }
+    property <length> slid: hand.swiping && root.axis == 1 && Now.any ? root.drag-x : 0px;
+    animate slid { duration: hand.swiping ? 0ms : Theme.travel; easing: ease-out; }
+    property <float> up: Phone.player-open ? 1 : 0;
+    animate up { duration: Theme.travel; easing: ease-out; }
+
+    pure function on-cover(at: Point) -> bool {
+        at.x >= root.cover-x && at.x <= root.cover-x + root.side && at.y >= root.cover-y && at.y <= root.cover-y + root.side
+    }
+    pure function on-line(at: Point) -> bool {
+        at.x >= root.cx - 12px && at.x <= root.cx + root.cw + 12px && at.y >= root.line-y && at.y <= root.line-y + 48px
+    }
+
+    visible: root.up > 0;
+
+    // It stands still while the sheet moves, so that the finger is measured against the screen.
+    hand := SwipeGestureHandler {
+        enabled: Phone.player-open;
+        handle-swipe-down: !root.on-line(self.pressed-position);
+        handle-swipe-left: root.on-cover(self.pressed-position);
+        handle-swipe-right: root.on-cover(self.pressed-position);
+        moved => {
+            if self.swiping && root.axis == 0 {
+                root.axis = abs(root.drag-x / 1px) > abs(root.drag-y / 1px) ? 1 : 2;
+            }
+        }
+        swiped => {
+            if root.axis == 2 && root.drag-y > min(160px, root.height * 0.2) { Phone.player-open = false; }
+            if root.axis == 1 && Now.any && abs(root.drag-x / 1px) > root.side / 4px {
+                if root.drag-x < 0px { Backend.next(); } else { Backend.previous(); }
+            }
+            root.axis = 0;
+        }
+        cancelled => { root.axis = 0; }
+
+        Rectangle {
+            x: 0;
+            y: (1 - root.up) * root.height + root.pulled;
+            width: root.width;
+            height: root.height;
+            background: @linear-gradient(180deg, Theme.background, Theme.background-end);
+            // Nothing falls through to the page.
+            TouchArea { }
+
+            // Close, and where it is from.
+            Tap {
+                x: (root.tight ? root.pad : root.cx) - 12px;
+                y: root.head + 4px;
+                sign: Sign.down;
+                size: 28px;
+                label: "Close the player";
+                clicked => { Phone.player-open = false; }
+            }
+            if Now.any && !root.tight: HorizontalLayout {
+                x: root.cx + (root.cw - self.width) / 2;
+                y: root.head + 4px;
+                width: self.preferred-width;
+                height: 48px;
+                spacing: 6px;
+                Mark { spotify: Now.spotify; size: 14px; }
+                Text {
+                    text: Now.spotify ? "From Spotify" : "From YouTube";
+                    color: Theme.dim;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+
+            Cover {
+                x: root.cover-x + root.slid;
+                y: root.cover-y;
+                width: root.side;
+                height: root.side;
+                url: Now.thumb;
+                ask: root.side;
+                icon: "";
+                drop-shadow-blur: 32px;
+                drop-shadow-offset-y: 12px;
+                drop-shadow-color: Theme.shadow;
+                if Backend.cover(Now.thumb, root.side, Backend.version).width == 0: Glyph {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    sign: Sign.album;
+                    size: parent.width / 4;
+                    ink: Theme.text.with-alpha(0.3);
+                }
+            }
+
+            // Title and artist. All of it leads to the artist: the name alone is too small for a finger.
+            Rectangle {
+                x: root.cx;
+                y: root.titles-y;
+                width: root.cw - 48px;
+                height: root.titles;
+                accessible-role: button;
+                accessible-label: Now.title + ", " + Now.artist;
+                accessible-enabled: Now.has-artist;
+                accessible-action-default => { self.go(); }
+                function go() {
+                    if Now.has-artist {
+                        Backend.open-artist();
+                        Phone.player-open = false;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Swap {
+                        text: Now.any ? Now.title : "Nothing playing";
+                        size: Theme.text-size * 1.47;
+                        weight: 700;
+                        family: Theme.title-font;
+                    }
+                    Swap {
+                        text: Now.artist;
+                        size: Theme.text-size * 1.07;
+                        ink: artist.pressed ? Theme.text : Theme.dim;
+                    }
+                }
+                artist := TouchArea {
+                    enabled: Now.has-artist;
+                    // A finger that slid across meant something else.
+                    clicked => {
+                        if abs((self.mouse-x - self.pressed-x) / 1px) < 12 { parent.go(); }
+                    }
+                }
+            }
+            if Now.any: Tap {
+                x: root.cx + root.cw - 36px;
+                y: root.titles-y + (root.titles - self.height) / 2;
+                sign: Now.heart ? Sign.heart-full : Sign.heart;
+                size: 28px;
+                ink: Now.heart ? Theme.accent : Theme.text;
+                label: Now.heart ? "Remove from liked songs" : "Add to liked songs";
+                clicked => { Backend.heart(); }
+            }
+
+            if !Now.live: Progress {
+                x: root.cx;
+                y: root.line-y;
+                width: root.cw;
+            }
+            if Now.live: HorizontalLayout {
+                x: root.cx + (root.cw - self.width) / 2;
+                y: root.line-y;
+                width: self.preferred-width;
+                height: 48px;
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.accent; }
+                }
+                Text {
+                    text: "Live";
+                    color: Theme.accent;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            Tap {
+                x: root.cx - 12px;
+                y: root.transport-y + 12px;
+                sign: Sign.shuffle;
+                ink: Now.shuffle ? Theme.accent : Theme.dim;
+                dot: Now.shuffle;
+                label: Now.shuffle ? "Shuffle is on" : "Shuffle is off";
+                clicked => { Backend.shuffle(); }
+            }
+            Tap {
+                // Halfway between shuffle and play.
+                x: root.cx + (12px + root.cw / 2) / 2 - self.width / 2;
+                y: root.transport-y + 12px;
+                sign: Sign.previous;
+                size: 32px;
+                label: "Previous";
+                clicked => { Backend.previous(); }
+            }
+            Tap {
+                x: root.cx + (root.cw - self.width) / 2;
+                y: root.transport-y;
+                width: 72px;
+                height: 72px;
+                ground: Theme.accent;
+                ink: Theme.on-accent;
+                sign: Now.playing ? Sign.pause : Sign.play;
+                size: 34px;
+                glyph-opacity: Now.buffering && !Theme.still ? 0.6 + 0.4 * Math.sin(360deg * (animation-tick() / 1.2s))
+                    : Now.buffering ? 0.5 : 1;
+                label: Now.buffering ? "Buffering" : Now.playing ? "Pause" : "Play";
+                clicked => { Backend.toggle(); }
+            }
+            Tap {
+                x: root.cx + root.cw - (12px + root.cw / 2) / 2 - self.width / 2;
+                y: root.transport-y + 12px;
+                sign: Sign.next;
+                size: 32px;
+                label: "Next";
+                clicked => { Backend.next(); }
+            }
+            Tap {
+                x: root.cx + root.cw - 36px;
+                y: root.transport-y + 12px;
+                sign: Now.repeat == 2 ? Sign.repeat-one : Sign.repeat;
+                ink: Now.repeat != 0 ? Theme.accent : Theme.dim;
+                dot: Now.repeat != 0;
+                label: Now.repeat == 2 ? "Repeating one" : Now.repeat == 1 ? "Repeating all" : "Repeat is off";
+                clicked => { Backend.repeat(); }
+            }
+
+            // What else there is, evenly from edge to edge. Each stands in the middle of its place.
+            property <length> step: (root.cw - 24px) / (Prefs.signed-in && Now.any ? 3 : 2);
+            Tap {
+                x: root.cx - 12px;
+                y: root.extras-y;
+                sign: Sign.lyrics;
+                ink: Theme.dim;
+                label: "Lyrics";
+                clicked => { Phone.lyrics-open = true; }
+            }
+            Tap {
+                x: root.cx - 12px + parent.step;
+                y: root.extras-y;
+                sign: Sign.queue;
+                ink: Theme.dim;
+                label: "Queue";
+                clicked => {
+                    Backend.go(Nav.queue);
+                    Phone.player-open = false;
+                }
+            }
+            Tap {
+                x: root.cx + 12px + 2 * parent.step - self.width / 2
+                    // The last place ends at the edge: a long note must not stick out over it.
+                    - (Prefs.signed-in && Now.any ? 0px : (self.width - 48px) / 2);
+                y: root.extras-y;
+                sign: Sign.moon;
+                ink: Sleep.kind != 0 ? Theme.accent : Theme.dim;
+                ground: Sleep.kind != 0 ? Theme.accent.with-alpha(0.14) : transparent;
+                note: Sleep.kind != 0 ? Sleep.left : "";
+                label: Sleep.kind == 0 ? "Sleep timer" : "Sleep timer is on " + Sleep.left;
+                clicked => { root.sleep(); }
+            }
+            if Prefs.signed-in && Now.any: Tap {
+                x: root.cx + root.cw - 36px;
+                y: root.extras-y;
+                sign: Sign.playlist-add;
+                ink: Theme.dim;
+                label: "Add to playlist";
+                clicked => { Backend.choose-list(); }
+            }
+        }
+    }
+}

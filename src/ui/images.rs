@@ -1,9 +1,12 @@
 //! Cover images: fetched when a row in sight asks for one, cut to the drawn size, and kept in a
 //! small cache.
-// shortcut: covers are fetched again after a restart, add a disk cache if that annoys.
+// shortcut: covers are fetched again after a restart, but for those of downloaded songs; add a disk cache if
+// that annoys.
 
 use std::{
     collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
 };
 
@@ -13,7 +16,7 @@ use slint::{Rgb8Pixel, SharedPixelBuffer};
 use crate::{
     net::{Http, host},
     tone::{self, Tone},
-    update::FILES,
+    update::{FILES, sha256},
 };
 
 const MAX_IMAGES: usize = 120;
@@ -23,6 +26,9 @@ const MAX_BYTES: usize = 8 << 20;
 /// Waiting requests; rows that were scrolled past are dropped first.
 const MAX_WAITING: usize = 60;
 const WORKERS: usize = 4;
+/// The side of a cover that stays with a downloaded song: enough for the notification, too.
+const KEPT: u32 = 544;
+const MAX_COVER: u64 = 4 << 20;
 
 /// The address and the side in pixels.
 type Key = (String, u32);
@@ -32,11 +38,14 @@ struct Lru<V> {
     map: HashMap<Key, (u64, usize, V)>,
     clock: u64,
     bytes: usize,
+    asked: bool,
+    /// When the last arrivals came that had something asked for before them.
+    rounds: [u64; 3],
 }
 
 impl<V> Default for Lru<V> {
     fn default() -> Lru<V> {
-        Lru { map: HashMap::new(), clock: 0, bytes: 0 }
+        Lru { map: HashMap::new(), clock: 0, bytes: 0, asked: false, rounds: [0; 3] }
     }
 }
 
@@ -47,19 +56,26 @@ impl<V> Lru<V> {
 
     fn get(&mut self, k: &Key) -> Option<&V> {
         self.clock += 1;
+        self.asked = true;
         let e = self.map.get_mut(k)?;
         e.0 = self.clock;
         Some(&e.2)
     }
 
+    /// Makes room, but never with what was asked for of late: each arrival has all in sight asked for again,
+    /// so on a sharp screen, where they are more than the limit, they would push each other out forever.
     fn put(&mut self, k: Key, v: V, bytes: usize) {
         self.clock += 1;
+        if std::mem::take(&mut self.asked) {
+            self.rounds = [self.rounds[1], self.rounds[2], self.clock];
+        }
         self.bytes += bytes;
         if let Some(old) = self.map.insert(k, (self.clock, bytes, v)) {
             self.bytes -= old.1;
         }
-        while self.len() > MAX_IMAGES || (self.bytes > MAX_BYTES && self.len() > 1) {
-            let Some(k) = self.map.iter().min_by_key(|(_, e)| e.0).map(|(k, _)| k.clone()) else { return };
+        while self.len() > MAX_IMAGES || self.bytes > MAX_BYTES {
+            let oldest = self.map.iter().min_by_key(|(_, e)| e.0).filter(|(_, e)| e.0 < self.rounds[0]);
+            let Some(k) = oldest.map(|(k, _)| k.clone()) else { return };
             self.bytes -= self.map.remove(&k).map_or(0, |e| e.1);
         }
     }
@@ -77,9 +93,14 @@ pub struct Images {
 
 impl Images {
     /// `done` is called on a worker's thread, and has to bring its arguments to `arrived`.
-    pub fn new(http: Arc<Http>, done: impl Fn(Key, Option<(Pixels, Tone)>) + Send + Sync + 'static) -> Images {
+    /// `covers` is the folder of those that stay.
+    pub fn new(
+        http: Arc<Http>,
+        covers: PathBuf,
+        done: impl Fn(Key, Option<(Pixels, Tone)>) + Send + Sync + 'static,
+    ) -> Images {
         let waiting: Waiting = Arc::default();
-        let shared = Arc::new((http, done));
+        let shared = Arc::new((http, covers, done));
         for _ in 0..WORKERS {
             let (waiting, shared) = (waiting.clone(), shared.clone());
             let work = move || loop {
@@ -96,15 +117,14 @@ impl Images {
                 let bytes = if key.0.starts_with(FILES) {
                     picture(&shared.0, &key.0)
                 } else {
-                    let got = shared.0.get(&sized(&key.0, key.1), &[], 4 << 20);
-                    got.ok().filter(|(code, _)| *code == 200).map(|(_, b)| b)
+                    cover(&shared.0, &shared.1, &key.0, key.1)
                 };
                 let pixels = bytes.and_then(|b| decode(&b, key.1));
                 let pixels = pixels.map(|p| {
                     let tone = tone::of(p.as_bytes());
                     (p, tone)
                 });
-                (shared.1)(key, pixels);
+                (shared.2)(key, pixels);
             };
             let _ = std::thread::Builder::new().name("covers".into()).stack_size(512 * 1024).spawn(work);
         }
@@ -131,6 +151,11 @@ impl Images {
         slint::Image::default()
     }
 
+    /// Asks anew for what could not be had.
+    pub fn again(&mut self) {
+        self.ready.map.retain(|_, e| e.2.is_some());
+    }
+
     pub fn arrived(&mut self, key: Key, pixels: Option<(Pixels, Tone)>) {
         self.asked.remove(&key);
         let bytes = pixels.as_ref().map_or(0, |(p, _)| p.as_bytes().len());
@@ -152,6 +177,39 @@ impl Images {
         // The largest size: a very small one has all colours mixed to grey.
         let sizes = self.ready.map.iter().filter(|(k, _)| k.0 == url);
         sizes.map(|(k, e)| e.2.as_ref().map(|i| (k.1, i.1))).max_by_key(|i| i.map(|i| i.0)).map(|i| i.map(|i| i.1))
+    }
+}
+
+fn fetch(http: &Http, url: &str, px: u32) -> Option<Vec<u8>> {
+    http.get(&sized(url, px), &[], MAX_COVER).ok().filter(|(code, _)| *code == 200).map(|(_, b)| b)
+}
+
+/// The kept one when it is large enough, or when there is no other.
+fn cover(http: &Http, covers: &Path, url: &str, px: u32) -> Option<Vec<u8>> {
+    let kept = || fs::read(covers.join(name(url)?)).ok();
+    if px <= KEPT { kept().or_else(|| fetch(http, url, px)) } else { fetch(http, url, px).or_else(kept) }
+}
+
+fn name(url: &str) -> Option<String> {
+    Some(sha256(sized(url, KEPT).as_bytes()).ok()? + ".jpg")
+}
+
+/// Fetches the cover of a downloaded song, to be there without a network.
+pub fn keep(http: &Http, covers: &Path, url: &str) {
+    let Some(to) = name(url).map(|n| covers.join(n)).filter(|p| url.starts_with("http") && !p.exists()) else { return };
+    let Some(bytes) = fetch(http, url, KEPT).filter(|b| b.starts_with(&[0xff, 0xd8])) else { return };
+    let part = to.with_extension("part");
+    let _ = fs::create_dir_all(covers).and_then(|()| fs::write(&part, bytes)).and_then(|()| fs::rename(&part, &to));
+}
+
+/// Removes the covers of songs that are not downloaded any more.
+pub fn sweep<'a>(covers: &Path, wanted: impl Iterator<Item = &'a str>) {
+    let Ok(all) = fs::read_dir(covers) else { return };
+    let wanted: HashSet<String> = wanted.filter_map(name).collect();
+    for f in all.flatten() {
+        if f.file_name().to_str().is_some_and(|n| !wanted.contains(n)) {
+            let _ = fs::remove_file(f.path());
+        }
     }
 }
 
@@ -200,8 +258,31 @@ mod tests {
         assert!(c.get(&("u0".to_string(), 36)).is_some() && c.get(&("u1".to_string(), 36)).is_none());
         for i in 0..5 {
             c.put((format!("big{i}"), 36), i, MAX_BYTES / 2);
+            c.get(&(format!("big{i}"), 36));
         }
-        assert!(c.len() <= 2 && c.get(&("big4".to_string(), 36)).is_some());
+        assert!(c.len() <= 3 && c.get(&("big4".to_string(), 36)).is_some());
+    }
+
+    #[test]
+    fn what_is_in_sight_stays_though_it_is_more_than_the_limit() {
+        let mut c = Lru::default();
+        let sight = |n: std::ops::Range<u32>| n.map(|i| (format!("u{i}"), 512)).collect::<Vec<_>>();
+        let first = sight(0..6);
+        // As the window does: each arrival has all in sight asked for again.
+        for k in &first {
+            c.put(k.clone(), (), MAX_BYTES / 4);
+            first.iter().for_each(|k| _ = c.get(k));
+        }
+        assert!(first.iter().all(|k| c.get(k).is_some()), "none makes room for another, or they take turns forever");
+        // Several may arrive before the window asks again.
+        let next = sight(6..12);
+        next.iter().for_each(|k| c.put(k.clone(), (), MAX_BYTES / 4));
+        assert!(next.iter().all(|k| c.get(k).is_some()));
+        for k in &next[..3] {
+            c.put(k.clone(), (), MAX_BYTES / 4);
+            next.iter().for_each(|k| _ = c.get(k));
+        }
+        assert!(first.iter().all(|k| c.get(k).is_none()), "what went out of sight does");
     }
 
     #[test]
@@ -216,7 +297,7 @@ mod tests {
 
     #[test]
     fn a_cover_tells_its_colour_once_it_is_there() {
-        let mut i = Images::new(Arc::new(Http::new(None).unwrap()), |_, _| {});
+        let mut i = Images::new(Arc::new(Http::new(None).unwrap()), PathBuf::new(), |_, _| {});
         let red = Pixels::clone_from_slice(&[200, 20, 20].repeat(4), 2, 2);
         let tone = tone::of(red.as_bytes());
         assert_eq!(i.tone("https://a/x"), None);
@@ -246,6 +327,34 @@ mod tests {
         let get = |path: &str| picture(&Http::new(None).unwrap(), &format!("{}{path}", s.base)).map(|p| p.len());
         assert_eq!((get("/fits"), get("/large")), (Some(most), None));
         assert_eq!((store.count("/fits"), store.count("/large")), (1, 1));
+    }
+
+    #[test]
+    fn a_kept_cover_is_there_without_a_network_until_it_is_swept() {
+        let (http, d) = (Http::new(None).unwrap(), tempfile::tempdir().unwrap());
+        let jpeg = [0xff, 0xd8, 1];
+        let s = TestServer::start(move |r| {
+            Resp::new(200, if r.path == "/page" { b"<html".to_vec() } else { jpeg.to_vec() })
+        });
+        let (a, b) = (format!("{}/a", s.base), format!("{}/b", s.base));
+        for url in [&*a, &*b, &format!("{}/page", s.base), ""] {
+            keep(&http, d.path(), url);
+        }
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2, "only pictures stay");
+        assert_eq!(cover(&http, d.path(), &a, 48).as_deref(), Some(&jpeg[..]));
+        assert_eq!(s.count("/a"), 1, "a small one is not asked for");
+        drop(s);
+        assert!(cover(&http, d.path(), &b, KEPT * 2).is_some(), "better a soft one than none");
+        sweep(d.path(), [&*b].into_iter());
+        assert!(cover(&http, d.path(), &a, 48).is_none() && cover(&http, d.path(), &b, 48).is_some());
+    }
+
+    #[test]
+    fn what_could_not_be_had_is_asked_for_again() {
+        let mut i = Images::new(Arc::new(Http::new(None).unwrap()), PathBuf::new(), |_, _| {});
+        i.arrived(("https://a/x".into(), 48), None);
+        i.again();
+        assert_eq!(i.tone("https://a/x"), None);
     }
 
     #[test]

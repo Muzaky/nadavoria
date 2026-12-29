@@ -3,7 +3,6 @@
 //! changed there, and nothing plays from Spotify: `matching` finds the songs on YouTube Music.
 
 use std::{
-    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -13,26 +12,28 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
 pub mod api;
 pub mod parse;
 
 use crate::{
-    browser,
     error::{Error, Result},
     model::{Card, CardKind, Page, Shelf, Track},
     net::{Http, usable_proxy},
-    store::{self, Paths, Settings, read_json, write_json},
+    os::{self, Site},
+    store::{self, Settings, read_json, write_json},
 };
 use api::Api;
 
-const SITE: &str = "https://open.spotify.com/";
-const START: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+#[cfg(windows)]
+pub(crate) const SITE: &str = "https://open.spotify.com/";
+#[cfg(windows)]
+pub(crate) const START: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
 /// Where the browser keeps the sign-in; the sealed session cookie is kept there too.
-const FOLDER: &str = "spotify";
+pub(crate) const FOLDER: &str = "spotify";
 /// The cookie that says somebody is signed in.
-const SESSION: &str = "sp_dc";
+#[cfg(windows)]
+pub(crate) const SESSION: &str = "sp_dc";
 /// The sealed cookie, inside the browser's folder so that signing out deletes it with the rest.
 const SEALED: &str = "session.dpapi";
 /// The list of liked songs.
@@ -107,7 +108,7 @@ fn open_api(data: &Path) -> Api {
     let http = Http::new(usable_proxy(&settings.proxy).0).unwrap_or_else(|_| Http::new(None).expect("a client"));
     let cookie = std::fs::read(session_file(data))
         .ok()
-        .and_then(|b| unseal(&b).ok())
+        .and_then(|b| os::unseal(&b).ok())
         .and_then(|b| String::from_utf8(b).ok())
         .filter(|c| !c.is_empty());
     Api::new(http, cookie)
@@ -117,57 +118,18 @@ fn session_file(data: &Path) -> PathBuf {
     data.join(FOLDER).join(SEALED)
 }
 
-/// The cookie sealed with the Windows data protection of this user, so no other account can use it.
-fn seal(plain: &[u8]) -> Result<Vec<u8>> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData};
-    let input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    let opened = unsafe {
-        CryptProtectData(&input, windows::core::PWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
-    };
-    opened.map_err(|e| Error::Refused(format!("Spotify's sign-in could not be kept: {e}")))?;
-    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-    unsafe { LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void))) };
-    Ok(bytes)
-}
-
-/// The cookie back, when this Windows user opens it.
-fn unseal(sealed: &[u8]) -> Result<Vec<u8>> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CryptUnprotectData};
-    let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_ptr() as *mut u8 };
-    let mut out = CRYPT_INTEGER_BLOB::default();
-    let opened = unsafe { CryptUnprotectData(&input, None, None, None, None, 0, &mut out) };
-    opened.map_err(|_| Error::Refused("Spotify's kept sign-in did not open; sign in again.".into()))?;
-    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
-    unsafe { LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void))) };
-    Ok(bytes)
-}
-
 impl Spotify {
     /// Opens Spotify's sign-in and waits for it; `Cancelled` when the user closed it.
     pub fn sign_in(&self) -> Result<()> {
         let _one = self.signing.lock().unwrap_or_else(|e| e.into_inner());
-        let shut = || Error::Refused("Spotify's sign-in window did not open.".into());
-        let mut child = browser::child("--spotify-sign-in")?;
-        let _leash = child.stdin.take();
-        let mut said = String::new();
-        child.stdout.take().ok_or_else(shut)?.read_to_string(&mut said)?;
-        if !child.wait()?.success() {
-            return Err(shut());
-        }
-        let cookie = said.trim().to_owned();
-        if cookie.is_empty() {
-            return Err(Error::Cancelled);
-        }
+        let cookie = os::sign_in(Site::Spotify, &self.data)?;
         self.keep(cookie)
     }
 
     /// Keeps the cookie that the window handed over.
     fn keep(&self, cookie: String) -> Result<()> {
         // Kept sealed, inside the browser's folder, so that signing out deletes it with the rest.
-        store::write(&session_file(&self.data), &seal(cookie.as_bytes())?)?;
+        store::write(&session_file(&self.data), &os::seal(cookie.as_bytes())?)?;
         self.api.set_cookie(Some(cookie));
         let name = match self.api.gql("profileAttributes", json!({})) {
             Ok(v) => v.pointer("/me/profile/name").and_then(Value::as_str).unwrap_or("").to_owned(),
@@ -187,7 +149,7 @@ impl Spotify {
         self.refused.store(false, Relaxed);
         self.api.set_cookie(None);
         self.know(Me::default())?;
-        if !browser::forget(&self.data.join(FOLDER)) {
+        if !os::forget(Site::Spotify, &self.data) {
             let folder = self.data.join(FOLDER);
             let why = format!("Your Spotify sign-in is still in {}. Delete that folder.", folder.display());
             return Err(Error::Refused(why));
@@ -315,24 +277,6 @@ fn page_uri(kind: CardKind, id: &str) -> Option<String> {
     good.then(|| format!("spotify:{name}:{bare}"))
 }
 
-/// The other process that signs in: hands the `sp_dc` cookie over the pipe, and ends.
-pub fn window() -> windows::core::Result<()> {
-    let paths = Paths::from_env();
-    let settings: Settings = read_json(&paths.settings());
-    browser::sign_in(START, &paths.data.join(FOLDER), usable_proxy(&settings.proxy).0, |page, window| {
-        if !browser::address(Some(page)).starts_with(SITE) {
-            return Ok(());
-        }
-        browser::cookies(page, SITE, move |all| {
-            let cookie = all.iter().find(|(name, value)| name == SESSION && !value.is_empty()).map(|(_, v)| v.clone());
-            if let Some(value) = cookie {
-                let _ = std::io::stdout().write_all(value.as_bytes());
-                let _ = unsafe { DestroyWindow(window) };
-            }
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -382,9 +326,9 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join(FOLDER)).unwrap();
         let cookie = "the-cookie-value-0123456789";
-        let sealed = seal(cookie.as_bytes()).unwrap();
+        let sealed = os::seal(cookie.as_bytes()).unwrap();
         assert!(!sealed.windows(cookie.len()).any(|w| w == cookie.as_bytes()), "the cookie was kept plainly");
-        assert_eq!(unseal(&sealed).unwrap(), cookie.as_bytes());
+        assert_eq!(os::unseal(&sealed).unwrap(), cookie.as_bytes());
         std::fs::write(session_file(d.path()), &sealed).unwrap();
         let s = Spotify::open(d.path());
         assert!(s.signed_in());

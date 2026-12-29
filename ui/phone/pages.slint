@@ -1,0 +1,486 @@
+// The phone's pages of rows: Home, Search, Library, history, queue, and those of albums, artists, playlists
+// and sections. What Settings and the lyrics show lives elsewhere.
+import { Theme } from "../theme.slint";
+import { Mark } from "../controls.slint";
+import { Backend, Nav, Now, Page, Phase, Phone, Prefs } from "../state.slint";
+import { Glyph, Sign } from "icons.slint";
+import { Art, Choose, Drag, Edge, Pill, Round, RowView } from "rows.slint";
+
+component SearchBar inherits VerticalLayout {
+    public function take-focus() { input.focus(); }
+    // Puts the keyboard away.
+    public function rest() { input.clear-focus(); }
+    property <bool> typing;
+    spacing: 4px;
+    // Asks once the typing pauses.
+    pause := Timer {
+        interval: 400ms;
+        running: root.typing;
+        triggered => {
+            root.typing = false;
+            if (Page.nav == Nav.search) { Backend.search(input.text + root.composing); }
+        }
+    }
+    // A phone's keyboard keeps each word to itself until the next begins; it counts at once here.
+    property <string> composing: input.preedit-text;
+    changed composing => {
+        root.typing = true;
+        pause.restart();
+    }
+    // An empty search is for typing into.
+    property <bool> shown: Page.nav == Nav.search;
+    changed shown => {
+        if (!self.shown) { input.clear-focus(); }
+        else if (Page.query == "") { input.focus(); }
+    }
+    init => {
+        if (self.shown && Page.query == "") { input.focus(); }
+    }
+    HorizontalLayout {
+        padding-left: Edge.margin;
+        padding-right: Edge.margin;
+        Rectangle {
+            height: 48px;
+            border-radius: min(24px, Theme.corner-radius * 1.4);
+            background: Theme.surface;
+            border-width: 2px;
+            border-color: input.has-focus ? Theme.accent : transparent;
+            TouchArea { clicked => { input.focus(); } }
+            Glyph { x: 14px; y: 14px; size: 20px; sign: Sign.search; ink: Theme.dim; }
+            input := TextInput {
+                x: 44px;
+                width: parent.width - 44px - 48px;
+                height: parent.height;
+                text <=> Page.query;
+                single-line: true;
+                vertical-alignment: center;
+                color: Theme.text;
+                font-size: Theme.text-size;
+                // Slint would show the word in progress as selected.
+                selection-background-color: root.composing == "" ? Theme.accent : transparent;
+                selection-foreground-color: root.composing == "" ? Theme.on-accent : Theme.text;
+                input-type: InputType.text;
+                accessible-role: text-input;
+                accessible-label: "Search";
+                accessible-placeholder-text: "Search YouTube Music";
+                edited => {
+                    root.typing = true;
+                    pause.restart();
+                }
+                accepted => {
+                    self.clear-focus();
+                    root.typing = false;
+                    Backend.search(self.text);
+                }
+            }
+            if input.text == "" && root.composing == "": Text {
+                x: 44px;
+                width: parent.width - 56px;
+                text: "Search YouTube Music";
+                color: Theme.dim;
+                font-size: Theme.text-size;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+            if input.text != "" || root.composing != "": Round {
+                x: parent.width - self.width;
+                sign: Sign.close;
+                ink: Theme.dim;
+                label: "Clear";
+                clicked => {
+                    input.clear-focus();
+                    input.text = "";
+                    input.focus();
+                    root.typing = false;
+                    Backend.search("");
+                }
+            }
+        }
+    }
+    Flickable {
+        height: 48px;
+        content-width: filters.preferred-width;
+        content-height: self.height;
+        filters := HorizontalLayout {
+            alignment: start;
+            padding-left: Edge.margin;
+            padding-right: Edge.margin;
+            spacing: 8px;
+            for name[i] in ["Songs", "Videos", "Albums", "Artists", "Playlists", "Podcasts", "Episodes"]: Choose {
+                text: name;
+                on: Page.filter == i;
+                clicked => {
+                    input.clear-focus();
+                    Backend.filter(i);
+                }
+            }
+        }
+    }
+}
+
+// Stands where a song will be.
+component Ghost inherits Rectangle {
+    in property <float> wide;
+    height: Theme.row-height;
+    Rectangle {
+        x: 0;
+        width: 48px;
+        height: 48px;
+        border-radius: min(Theme.cover-radius, 7px);
+        background: Theme.text.with-alpha(0.1);
+    }
+    Rectangle {
+        x: 60px;
+        y: root.height / 2 - 14px;
+        width: (root.width - 60px) * root.wide;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.text.with-alpha(0.1);
+    }
+    Rectangle {
+        x: 60px;
+        y: root.height / 2 + 6px;
+        width: (root.width - 60px) * root.wide * 0.6;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.text.with-alpha(0.07);
+    }
+}
+
+// Why there are no rows, and what can be done about it.
+component Notice inherits VerticalLayout {
+    in property <string> text;
+    in property <bool> has-glyph;
+    in property <Sign> glyph;
+    in property <bool> spotify;
+    alignment: start;
+    spacing: 16px;
+    if root.spotify: HorizontalLayout { alignment: center; Mark { spotify: true; size: 40px; } }
+    if root.has-glyph: HorizontalLayout { alignment: center; Glyph { sign: root.glyph; size: 40px; ink: Theme.dim; } }
+    Text {
+        text: root.text;
+        color: Theme.dim;
+        font-size: Theme.text-size;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+        accessible-role: AccessibleRole.text;
+    }
+    @children
+}
+
+// The head of an album's, artist's or playlist's page: above each other, or beside each other on a phone
+// that lies on its side.
+component ListHead inherits Rectangle {
+    in property <bool> beside;
+    property <length> art: root.beside ? 160px : clamp(root.width * 0.56, 144px, 224px);
+    property <length> text-x: root.beside ? root.art + 20px : 0px;
+    height: root.beside ? max(root.art, words.preferred-height) + 16px : root.art + 16px + words.preferred-height + 8px;
+    Art {
+        x: root.beside ? 0px : (root.width - self.width) / 2;
+        y: 0;
+        width: root.art;
+        height: root.art;
+        url: Page.thumb;
+    }
+    words := VerticalLayout {
+        x: root.text-x;
+        y: root.beside ? 0px : root.art + 16px;
+        width: root.width - root.text-x;
+        height: self.preferred-height;
+        spacing: 8px;
+        Text {
+            text: Page.title;
+            color: Theme.text;
+            font-family: Theme.title-font;
+            font-size: Theme.title-size * 0.85;
+            font-weight: Theme.title-weight;
+            horizontal-alignment: root.beside ? left : center;
+            wrap: word-wrap;
+            accessible-role: AccessibleRole.text;
+        }
+        HorizontalLayout {
+            alignment: root.beside ? start : center;
+            spacing: 6px;
+            if Page.subtitle != "": Mark { spotify: Page.spotify; }
+            Text {
+                max-width: words.width - 20px;
+                text: Page.subtitle;
+                color: Theme.dim;
+                font-size: Theme.small-size;
+                overflow: elide;
+                accessible-role: AccessibleRole.text;
+            }
+        }
+        if Page.has-tracks: HorizontalLayout {
+            padding-top: 4px;
+            alignment: root.beside ? start : center;
+            spacing: 12px;
+            Round { filled: true; sign: Sign.shuffle; label: "Shuffle"; clicked => { Backend.play-all(true); } }
+            Pill {
+                width: 144px;
+                primary: true;
+                has-glyph: true;
+                glyph: Sign.play;
+                text: "Play";
+                clicked => { Backend.play-all(false); }
+            }
+            Round {
+                filled: true;
+                sign: Phone.downloads-all ? Sign.close : Sign.download;
+                label: Phone.downloads-all ? "Stop downloading" : "Download all";
+                clicked => { Phone.download-all(); }
+            }
+        }
+        if Page.has-tracks && Phone.downloads-all: Rectangle {
+            height: 4px;
+            accessible-role: progress-indicator;
+            accessible-label: "Downloading " + Phone.all-note;
+            Rectangle {
+                x: root.beside ? 0px : (parent.width - self.width) / 2;
+                width: min(parent.width, 264px);
+                border-radius: 2px;
+                background: Theme.text.with-alpha(0.15);
+                Rectangle {
+                    x: 0;
+                    width: parent.width * Phone.all-progress;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                }
+            }
+        }
+        if Page.has-tracks && Phone.all-note != "": Text {
+            text: Phone.all-note;
+            color: Theme.dim;
+            font-size: Theme.small-size;
+            horizontal-alignment: root.beside ? left : center;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component PagesView inherits Rectangle {
+    // The safe area above, and what the tabs and the mini player cover below.
+    in property <length> head;
+    in property <length> foot;
+    public function focus-search() { bar.take-focus(); }
+
+    property <bool> listed: Page.nav != Nav.settings && Page.nav != Nav.now-playing;
+    property <bool> barred: Page.nav == Nav.page || Page.nav == Nav.section || Page.nav == Nav.queue;
+    property <bool> mine: Page.nav == Nav.library || Page.nav == Nav.history;
+    property <length> top: root.head + (root.barred ? 56px : Page.nav == Nav.search ? 108px : 0px);
+    property <length> room: root.width - 2 * Edge.margin;
+    property <bool> rows-shown: Page.phase == Phase.ready && Page.nothing == "";
+
+    // A new page comes in softly.
+    property <bool> cut;
+    property <float> enter: 1;
+    animate enter { duration: root.cut ? 0ms : Theme.place; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    property <int> visit: Page.visit;
+    changed visit => {
+        root.cut = true;
+        root.enter = 0;
+        root.cut = false;
+        root.enter = 1;
+        Drag.sideways = false;
+    }
+    // A row that was rebuilt under the finger never says that it was let go.
+    Timer {
+        interval: 3s;
+        running: Drag.sideways;
+        triggered => { Drag.sideways = false; }
+    }
+    property <length> push: Theme.still ? 0px : 24px * (1 - root.enter);
+
+    flick := Flickable {
+        x: root.push * Page.from-x;
+        y: root.top + root.push * Page.from-y;
+        width: root.width;
+        height: root.height - root.top;
+        visible: root.listed;
+        opacity: root.enter;
+        interactive: !Drag.sideways;
+        content-width: self.width;
+        // Without rows there is room for a notice and its button, also above the tabs of a phone on its side.
+        content-height: max(self.height, root.rows-shown ? Page.height + root.foot + 8px : self.begins + 200px + root.foot);
+        content-y <=> Page.scroll;
+        // What a header takes, and so where the rows begin.
+        property <length> begins: Page.nav == Nav.home ? titles.preferred-height + 4px
+            : root.mine ? titles.preferred-height + 4px
+            : Page.nav == Nav.page ? cover-head.height + 8px
+            : Page.nav == Nav.search ? 4px : 0px;
+        // The backend counts two cards beside each other at the least here; narrow phones make them smaller.
+        property <length> wide: max(root.room, 2 * Theme.card-size + 20px);
+        function tell() {
+            if (root.listed) { Backend.resized(self.wide, self.begins); }
+        }
+        changed content-y => { if (root.listed) { Backend.scrolled(self.content-y, self.height); } }
+        changed height => { if (root.listed) { Backend.scrolled(self.content-y, self.height); } }
+        changed wide => { self.tell(); }
+        changed begins => { self.tell(); }
+        init => {
+            self.tell();
+            Backend.scrolled(self.content-y, self.height);
+        }
+        flicked => { bar.rest(); }
+
+        Rectangle {
+            x: Edge.margin;
+            y: 0;
+            width: root.room;
+            height: flick.content-height;
+
+            titles := VerticalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: self.preferred-height;
+                visible: Page.nav == Nav.home || root.mine;
+                padding-top: 16px;
+                Text {
+                    text: Page.nav == Nav.home ? "Home" : "Library";
+                    color: Theme.text;
+                    font-family: Theme.title-font;
+                    font-size: Theme.title-size;
+                    font-weight: Theme.title-weight;
+                    accessible-role: AccessibleRole.text;
+                }
+                if root.mine: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Choose { text: "Library"; on: Page.nav == Nav.library; clicked => { Backend.go(Nav.library); } }
+                    Choose { text: "History"; on: Page.nav == Nav.history; clicked => { Backend.go(Nav.history); } }
+                }
+                if Page.nav == Nav.home || Page.nav == Nav.library: HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    for name[i] in ["All", "YouTube", "Spotify"]: Choose {
+                        text: name;
+                        on: Prefs.shows == i;
+                        clicked => { Backend.show(i); }
+                    }
+                }
+                if Phone.offline: HorizontalLayout {
+                    spacing: 8px;
+                    height: 32px;
+                    alignment: start;
+                    VerticalLayout { alignment: center; Glyph { sign: Sign.offline; size: 16px; ink: Theme.dim; } }
+                    Text { text: "Offline"; color: Theme.dim; font-size: Theme.small-size; vertical-alignment: center; }
+                }
+                if Page.nav == Nav.home && Page.waits-for-spotify: Text {
+                    height: 24px;
+                    text: "Loading Spotify…";
+                    color: Theme.dim;
+                    font-size: Theme.small-size;
+                    vertical-alignment: center;
+                    accessible-role: AccessibleRole.text;
+                }
+            }
+            cover-head := ListHead {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                visible: Page.nav == Nav.page;
+                beside: root.width > root.height;
+            }
+
+            if root.rows-shown: Rectangle {
+                for row in Page.rows: RowView {
+                    x: 0;
+                    width: root.room;
+                    data: row;
+                }
+            }
+            if Page.phase == Phase.loading: Rectangle {
+                y: flick.begins + 8px;
+                height: 7 * Theme.row-height;
+                accessible-role: AccessibleRole.text;
+                accessible-label: Page.nav == Nav.search ? "Searching…" : "Loading…";
+                opacity: Theme.still ? 0.8 : 0.7 + 0.3 * Math.sin(360deg * (animation-tick() / 1.6s));
+                for wide[i] in [0.52, 0.7, 0.45, 0.62, 0.4, 0.58, 0.48]: Ghost {
+                    x: 0;
+                    y: i * Theme.row-height;
+                    width: root.room;
+                    wide: wide;
+                    opacity: 1 - i / 7;
+                }
+            }
+            if Page.phase == Phase.ready && Page.nothing != "": Notice {
+                property <bool> waits: Page.nav == Nav.library && Page.library-waits;
+                y: flick.begins + max(24px, (flick.height - root.foot - flick.begins) * 0.3);
+                width: parent.width;
+                height: self.preferred-height;
+                text: self.waits ? "Loading your Spotify library…" : Page.nothing;
+                if Page.nav == Nav.queue || (Page.nav == Nav.library && !Page.library-waits): HorizontalLayout {
+                    alignment: center;
+                    Pill { primary: true; text: "Find music"; clicked => { Backend.go(Nav.search); } }
+                }
+            }
+            if Page.phase == Phase.blank: Notice {
+                y: flick.begins + max(24px, (flick.height - root.foot - flick.begins) * 0.3);
+                width: parent.width;
+                height: self.preferred-height;
+                has-glyph: true;
+                glyph: Phone.offline ? Sign.offline : Sign.search;
+                text: Phone.offline ? "You are offline. Search needs a network."
+                    : "Type a song, an artist or an album. Results show up as you type.";
+            }
+            if Page.phase == Phase.failed: Notice {
+                y: flick.begins + max(24px, (flick.height - root.foot - flick.begins) * 0.25);
+                width: parent.width;
+                height: self.preferred-height;
+                has-glyph: Page.join == 0;
+                glyph: Phone.offline ? Sign.offline : Sign.retry;
+                spotify: Page.join == 2;
+                text: Page.join == 2 && Prefs.spotify-busy ? "Finish signing in in the window that opened. Close it to cancel."
+                    : Phone.offline && Page.join == 0 ? "You are offline." : Page.problem;
+                if Page.join == 2: HorizontalLayout {
+                    alignment: center;
+                    Pill {
+                        primary: true;
+                        text: Prefs.spotify-busy ? "Signing in…" : "Sign in to Spotify";
+                        enabled: !Prefs.spotify-busy;
+                        clicked => { Backend.sign-in-spotify(); }
+                    }
+                }
+                if Page.can-retry: HorizontalLayout {
+                    alignment: center;
+                    Pill { primary: true; text: "Retry"; clicked => { Backend.retry(); } }
+                }
+                if Page.join == 1: HorizontalLayout {
+                    alignment: center;
+                    Pill { primary: true; text: "Sign in"; clicked => { Backend.go(Nav.settings); } }
+                }
+            }
+        }
+    }
+
+    // Above a page that was opened: the way back, and its name once that scrolled away.
+    if root.barred: Rectangle {
+        x: 0;
+        y: root.head;
+        width: root.width;
+        height: 56px;
+        Round { x: 4px; y: 4px; sign: Sign.back; label: "Back"; clicked => { Backend.back(); } }
+        Text {
+            x: 60px;
+            width: parent.width - 76px;
+            text: Page.nav == Nav.queue ? "Queue" : Page.title;
+            color: Theme.text;
+            font-family: Theme.title-font;
+            font-size: Theme.title-size * 0.7;
+            font-weight: Theme.title-weight;
+            vertical-alignment: center;
+            overflow: elide;
+            opacity: Page.nav != Nav.page || -Page.scroll > cover-head.height - 120px ? 1 : 0;
+            animate opacity { duration: Theme.quick; }
+        }
+    }
+    bar := SearchBar {
+        x: 0;
+        y: root.head + 4px;
+        width: root.width;
+        height: self.preferred-height;
+        visible: Page.nav == Nav.search;
+    }
+}

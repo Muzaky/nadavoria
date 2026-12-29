@@ -1,8 +1,11 @@
 //! Newer versions of the app: asks GitHub for one, and puts it in the place of the running program.
 
-use std::{ffi::OsStr, fs, io::Write, os::windows::ffi::OsStrExt, path::Path};
+#[cfg(windows)]
+use std::{ffi::OsStr, io::Write, os::windows::ffi::OsStrExt};
+use std::{fs, path::Path};
 
 use serde::Deserialize;
+#[cfg(windows)]
 use windows::{
     Win32::{
         Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash},
@@ -13,14 +16,14 @@ use windows::{
 
 use crate::{
     error::{Error, Result},
-    log,
     net::{DAMAGED, Http},
 };
 
 /// By the repository's number: after a change of name, somebody else could take the old one.
 const LATEST: &str = "https://api.github.com/repositories/1510112410/releases/latest";
 pub(crate) const FILES: &str = "https://github.com/";
-const PROGRAM: &str = "nadavoria.exe";
+const PROGRAM: &str = if cfg!(windows) { "nadavoria.exe" } else { "nadavoria.apk" };
+#[cfg(windows)]
 /// Where installer/nadavoria.iss has Windows list the app.
 const LISTED: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6E0B7C53-3F0B-4C8E-9C1C-6C1B8B0C6B1A}_is1";
 
@@ -92,8 +95,32 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
     all?.try_into().ok()
 }
 
+/// Where a phone keeps the download, in the app's own folder.
+const DOWNLOADED: &str = "update.apk";
+
+#[cfg(not(windows))]
+/// Downloads `r` and hands it to Android, which asks the user and installs it.
+pub fn install(http: &Http, r: &Release, data: &Path, progress: impl FnMut(f32)) -> Result<()> {
+    hand_over(http, r, data, progress, crate::os::install)
+}
+
+/// The phone's install, apart from the system's part so that it is tested on Windows, too.
+#[cfg(any(not(windows), test))]
+fn hand_over(
+    http: &Http,
+    r: &Release,
+    data: &Path,
+    progress: impl FnMut(f32),
+    system: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let apk = data.join(DOWNLOADED);
+    fs::write(&apk, fetch(http, r, progress)?)?;
+    system(&apk)
+}
+
+#[cfg(windows)]
 /// Downloads `r` and puts it where this program is. It runs from the next start on.
-pub fn install(http: &Http, r: &Release, progress: impl FnMut(f32)) -> Result<()> {
+pub fn install(http: &Http, r: &Release, _data: &Path, progress: impl FnMut(f32)) -> Result<()> {
     let exe = std::env::current_exe()?;
     let program = fetch(http, r, progress)?;
     replace(&exe, &program)?;
@@ -109,6 +136,7 @@ pub(crate) fn fetch(http: &Http, r: &Release, progress: impl FnMut(f32)) -> Resu
     Ok(program)
 }
 
+#[cfg(windows)]
 /// Windows lets a running program be renamed, though not overwritten.
 fn replace(exe: &Path, program: &[u8]) -> Result<()> {
     let (new, old) = (exe.with_extension("new.exe"), exe.with_extension("old.exe"));
@@ -129,12 +157,21 @@ fn replace(exe: &Path, program: &[u8]) -> Result<()> {
 }
 
 /// Removes what the last update left behind.
-pub fn tidy() {
+pub fn tidy(data: &Path) {
+    // Android has read it long before the app starts again.
+    let _ = fs::remove_file(data.join(DOWNLOADED));
     if let Ok(exe) = std::env::current_exe() {
         let _ = fs::remove_file(exe.with_extension("old.exe"));
     }
 }
 
+#[cfg(not(windows))]
+pub(crate) fn sha256(bytes: &[u8]) -> Result<String> {
+    let hash = ring::digest::digest(&ring::digest::SHA256, bytes);
+    Ok(hash.as_ref().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(windows)]
 pub(crate) fn sha256(bytes: &[u8]) -> Result<String> {
     let mut hash = [0; 32];
     let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) };
@@ -142,6 +179,7 @@ pub(crate) fn sha256(bytes: &[u8]) -> Result<String> {
     Ok(hash.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(windows)]
 /// Tells Windows' list of installed apps the version, if this is the copy that was installed.
 fn list(exe: &Path, version: &str) {
     let key = HSTRING::from(LISTED);
@@ -161,7 +199,7 @@ fn list(exe: &Path, version: &str) {
         let set =
             unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(text.as_ptr().cast()), bytes) };
         if set.is_err() {
-            log::line(&format!("the list of apps keeps the old version: {set:?}"));
+            crate::log::line(&format!("the list of apps keeps the old version: {set:?}"));
         }
     }
 }
@@ -224,6 +262,43 @@ mod tests {
         assert!(replace(&exe, b"three").is_err());
         assert_eq!(text("nadavoria.exe"), "two");
         assert!(!d.path().join("nadavoria.new.exe").exists());
+    }
+
+    #[test]
+    fn a_phone_hands_over_only_what_has_the_releases_checksum() {
+        let files = TestServer::start(|_| Resp::new(200, "apk"));
+        let http = Http::new(None).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let mut r = Release { url: files.base.clone(), size: 3, ..release() };
+        let mut handed = None;
+        hand_over(
+            &http,
+            &r,
+            d.path(),
+            |_| (),
+            |apk| {
+                handed = Some(fs::read_to_string(apk)?);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(handed.as_deref(), Some("apk"));
+        tidy(d.path());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0, "gone at the next start");
+
+        r.sha256 = "00".into();
+        assert!(hand_over(&http, &r, d.path(), |_| (), |_| panic!("handed over")).is_err());
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+    }
+
+    fn release() -> Release {
+        Release {
+            version: String::new(),
+            page: String::new(),
+            url: String::new(),
+            size: 0,
+            sha256: sha256(b"apk").unwrap(),
+        }
     }
 
     #[test]

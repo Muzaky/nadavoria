@@ -1,0 +1,76 @@
+import { Theme } from "../theme.slint";
+
+// A sheet from below. A tap beside it, a drag down and back close it.
+export component Bottom inherits Rectangle {
+    in-out property <bool> open;
+    in property <string> title;
+    // The gesture area under it.
+    in property <length> foot;
+    callback closed();
+
+    // How far the finger has it down.
+    property <length> pulled;
+    property <bool> held;
+    // Held too long to be a flick.
+    property <bool> late;
+    animate pulled { duration: root.held ? 0ms : Theme.travel; easing: ease-out; }
+    // How far it is up. Not its place: that would travel, too, when the screen turns.
+    property <float> way: root.open ? 1 : 0;
+    animate way { duration: Theme.travel; easing: ease-out; }
+    changed open => { if (root.open) { root.held = false; root.pulled = 0px; } }
+
+    function shut() {
+        root.open = false;
+        root.closed();
+    }
+
+    Timer { interval: 300ms; running: root.held && !root.late; triggered => { root.late = true; } }
+
+    visible: root.open || root.way > 0;
+    background: black.with-alpha(root.open ? 0.5 : 0);
+    animate background { duration: Theme.place; }
+    TouchArea { enabled: root.open; clicked => { root.shut(); } }
+
+    sheet := Rectangle {
+        y: root.height - self.height * root.way + root.pulled;
+        height: min(root.height - 48px, inside.preferred-height + root.foot);
+        background: Theme.surface;
+        border-top-left-radius: Theme.corner-radius;
+        border-top-right-radius: Theme.corner-radius;
+        clip: true;
+        // Nothing falls through to what lies beside the sheet.
+        TouchArea { }
+        inside := VerticalLayout {
+            padding-bottom: 12px;
+            alignment: start;
+            hand := TouchArea {
+                height: root.title == "" ? 48px : 64px;
+                accessible-role: button;
+                accessible-label: "Close";
+                accessible-action-default => { root.shut(); }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) {
+                        root.held = true;
+                        root.late = false;
+                    } else if (e.kind == PointerEventKind.up && root.held) {
+                        root.held = false;
+                        if (root.pulled > min(80px, sheet.height / 3) || (!root.late && root.pulled > 24px)) { root.shut(); }
+                        root.pulled = 0px;
+                    } else if (e.kind == PointerEventKind.cancel) {
+                        root.held = false;
+                        root.pulled = 0px;
+                    }
+                }
+                // This area goes down with the sheet, so what the finger is off its first place adds up.
+                moved => { root.pulled = max(0px, root.pulled + self.mouse-y - self.pressed-y); }
+                Rectangle { y: 10px; width: 36px; height: 4px; border-radius: 2px; background: Theme.text.with-alpha(0.25); }
+                Text {
+                    y: 24px; x: 20px; width: parent.width - 40px; height: 32px;
+                    text: root.title; color: Theme.text; font-size: 17px; font-weight: 600; overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+            @children
+        }
+    }
+}

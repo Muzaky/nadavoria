@@ -1,16 +1,20 @@
 import { Theme } from "theme.slint";
 import { Edge, Halves, IconButton, Link, Mark, Slider, Swap, Toggle, Verge } from "controls.slint";
-import { Backend, Nav, Now, Page } from "state.slint";
+import { Backend, Nav, Now, Page, Sleep } from "state.slint";
 
 export component PlayBar inherits Rectangle {
     callback lyrics();
+    callback sleep();
+    // The middle of the moon, from the player's left edge.
+    out property <length> moon-middle: extras.x + moon.x + moon.width / 2;
     // How far the picture is on its way to the page: 0 it lies here, 1 it is gone.
     in property <float> away;
     out property <length> slot: Theme.pixel ? 16px : 12px;
     out property <length> slot-side: self.height - 2 * self.slot;
     property <bool> roomy: self.width >= 1000px;
     // What plays, how it plays, and what else there is: the middle part, and one on each side.
-    property <length> centre: clamp(self.width * 0.4, 300px, 560px);
+    // The middle gives way before its time runs under the buttons beside it.
+    property <length> centre: clamp(min(self.width * 0.4, self.width - 2 * extras.preferred-width - 32px), 280px, 560px);
     property <length> wing: (self.width - self.centre) / 2;
     // The volume to come back to.
     property <float> before: 0.5;
@@ -174,7 +178,7 @@ export component PlayBar inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    extras := HorizontalLayout {
         x: root.width - self.width - 16px;
         width: self.preferred-width;
         VerticalLayout {
@@ -189,6 +193,18 @@ export component PlayBar inherits Rectangle {
                 on: Page.nav == Nav.now-playing;
                 enabled: Now.any || self.on;
                 clicked => { root.lyrics(); }
+            }
+        }
+        moon := VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: "\u{E708}";
+                label: Sleep.kind == 1 ? "Sleep timer, " + Sleep.left + " left" : Sleep.kind == 2 ? "Sleep timer, stops after this song" : "Sleep timer";
+                key: "T";
+                on: Sleep.kind != 0;
+                enabled: Now.any || Sleep.kind != 0;
+                size: 14px;
+                clicked => { root.sleep(); }
             }
         }
         // The narrowest window has no room for it; the key and the tray's menu do the same.

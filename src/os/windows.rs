@@ -1,0 +1,106 @@
+//! Windows' side of `os`: its data protection, the sign-in windows (`browser`) and its file manager.
+
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
+
+use windows::Win32::{
+    Foundation::{HLOCAL, LocalFree},
+    Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData},
+    UI::WindowsAndMessaging::DestroyWindow,
+};
+
+use super::{Playing, Site};
+use crate::{
+    browser,
+    error::{Error, Result},
+    net::usable_proxy,
+    signin,
+    spotify::{self, SESSION, SITE, START},
+    store::{Paths, Settings, read_json},
+};
+
+/// Sealed with the data protection of this user, so no other account can use it.
+pub fn seal(plain: &[u8]) -> Result<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB { cbData: plain.len() as u32, pbData: plain.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    let opened = unsafe {
+        CryptProtectData(&input, windows::core::PWSTR::null(), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+    };
+    opened.map_err(|e| Error::Refused(format!("Spotify's sign-in could not be kept: {e}")))?;
+    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+    unsafe { LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void))) };
+    Ok(bytes)
+}
+
+/// What was sealed, when this Windows user opens it.
+pub fn unseal(sealed: &[u8]) -> Result<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB { cbData: sealed.len() as u32, pbData: sealed.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    let opened = unsafe { CryptUnprotectData(&input, None, None, None, None, 0, &mut out) };
+    opened.map_err(|_| Error::Refused("Spotify's kept sign-in did not open; sign in again.".into()))?;
+    let bytes = unsafe { std::slice::from_raw_parts(out.pbData, out.cbData as usize) }.to_vec();
+    unsafe { LocalFree(Some(HLOCAL(out.pbData as *mut core::ffi::c_void))) };
+    Ok(bytes)
+}
+
+/// Opens the site's sign-in and waits for its cookies; `Cancelled` when it was closed.
+pub fn sign_in(site: Site, data: &Path) -> Result<String> {
+    if site == Site::YouTube {
+        return signin::ask(data);
+    }
+    let shut = || Error::Refused("Spotify's sign-in window did not open.".into());
+    let mut child = browser::child("--spotify-sign-in")?;
+    let _leash = child.stdin.take();
+    let mut said = String::new();
+    child.stdout.take().ok_or_else(shut)?.read_to_string(&mut said)?;
+    if !child.wait()?.success() {
+        return Err(shut());
+    }
+    let cookie = said.trim().to_owned();
+    if cookie.is_empty() { Err(Error::Cancelled) } else { Ok(cookie) }
+}
+
+/// The other process that signs in to Spotify: hands the `sp_dc` cookie over the pipe, and ends.
+pub fn spotify_window() -> windows::core::Result<()> {
+    let paths = Paths::from_env();
+    let settings: Settings = read_json(&paths.settings());
+    browser::sign_in(START, &paths.data.join(spotify::FOLDER), usable_proxy(&settings.proxy).0, |page, window| {
+        if !browser::address(Some(page)).starts_with(SITE) {
+            return Ok(());
+        }
+        browser::cookies(page, SITE, move |all| {
+            let cookie = all.iter().find(|(name, value)| name == SESSION && !value.is_empty()).map(|(_, v)| v.clone());
+            if let Some(value) = cookie {
+                let _ = std::io::stdout().write_all(value.as_bytes());
+                let _ = unsafe { DestroyWindow(window) };
+            }
+        })
+    })
+}
+
+/// Deletes what the sign-in's browser kept. `false` when something is left.
+pub fn forget(site: Site, data: &Path) -> bool {
+    browser::forget(&data.join(match site {
+        Site::YouTube => signin::FOLDER,
+        Site::Spotify => spotify::FOLDER,
+    }))
+}
+
+/// Shows a page or a folder in the program that is for it.
+pub fn open(what: &str) -> std::io::Result<()> {
+    std::process::Command::new("explorer.exe").arg(what).spawn().map(drop)
+}
+
+/// A desktop has no home screen to leave for.
+pub fn background() {}
+
+// What a phone's interface tells its system; in a window of the desktop, to look at it, nobody listens.
+pub fn show(_playing: &Playing) {}
+
+pub fn cover(_picture: Option<(&[u8], u32, u32)>) {}
+
+pub fn hide() {}
+
+pub fn awake(_on: bool) {}

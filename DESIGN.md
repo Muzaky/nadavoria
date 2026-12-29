@@ -383,6 +383,48 @@ Behind the lyrics lie the cover's colours, mixed until no shape is left, each as
 ### Waiting and Empty
 Loading track rows are ghosts in `text` at 12 % and 8 %, fading down the page and breathing slowly. Covers fade in over `raised` with a faint note symbol; a changed cover cross-fades. Empty and failed pages have one `dim` sentence, and Retry where trying again can help, or Find music where there is nothing yet.
 
+## The Phone
+
+Everything above is the Windows window. The phone's interface (`ui/phone/`) has the same colours, radii, durations and
+words, and these rules of its own.
+
+### Sizes
+
+- Body text 15px, page titles 28px, rows 64px, cards from 148px (`src/ui/phone.rs`). Fonts that only Windows has and
+  pixel art stay out; symbols are the phone's own (`Glyph` in `icons.slint`), not a system font.
+- What a finger presses is at least 48px each way, also where it looks smaller: a filter is 36px to see and 48px to hit.
+- Pages keep 16px at the sides. The status bar and the gesture area stay free.
+- Four tabs, 64px high: Home, Search, Library, Settings. Above them the mini player, 64px, once something is in the
+  player. The on-screen keyboard hides the tabs. On a wide screen tabs and cards of messages stop at 560px.
+- On its side, the player puts the cover left of the controls, and the head of an album or playlist stands beside its
+  buttons.
+
+### Gestures
+
+Everything a gesture does, a button does too, but for moving a sheet.
+
+- **Mini player:** sideways is next or previous; up or a tap opens the player.
+- **Player:** down closes it (not from the progress line); sideways on the cover is next or previous. The progress line
+  seeks when the finger lifts.
+- **A song in a list:** tap plays, a swipe to the right queues it, holding it (or ⋮) opens its menu.
+- **A strip of cards:** sideways slides it and comes to rest on a card. A held song card opens the song's menu.
+- **Sheets** come from below; a drag down on their top, a tap beside them or back closes them.
+- **Lyrics:** a finger scrolls them and after 4s they follow the song again; a tap on a timed line goes there; a drag
+  down on the top row closes them.
+- A sideways swipe that starts within 24px of the screen's side is Android's back, not ours. A finger that goes up or
+  down never turns into a sideways swipe.
+- Hover does not exist: what is pressed shows it.
+
+### What may move
+
+Nothing moves, blinks or repaints while nothing happens, for every frame is drawn by the processor and costs battery.
+
+- The player, lyrics and sheets travel up and down and follow the finger; a new page comes in softly.
+- Only what loads pulses: the rows to come, and play while a song buffers.
+- The progress lines move with the song, and timed lyrics glide when the line changes.
+- With Android's animations off (`Theme.still`) things do not travel.
+- No gradients or shadows on what scrolls. Lyrics are not blurred.
+
 ## Do's and Don'ts
 
 ### Do:

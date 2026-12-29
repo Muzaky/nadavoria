@@ -1,10 +1,11 @@
-"""Writes THIRD-PARTY-NOTICES.txt: the licence texts of every library inside nadavoria.exe.
+"""Writes THIRD-PARTY-NOTICES.txt: the licence texts of every library inside nadavoria.exe and nadavoria.apk.
 
 Run it from the project folder after a dependency changes: python scripts/notices.py
 """
 import collections, json, pathlib, subprocess
 
-TARGET = "x86_64-pc-windows-msvc"
+# What is built for each system. The emulator's x86_64 APK holds the same libraries as the phone's.
+BUILDS = ("nadavoria", "x86_64-pc-windows-msvc"), ("nadavoria-android", "aarch64-linux-android")
 
 
 def cargo(*args):
@@ -12,10 +13,10 @@ def cargo(*args):
 
 
 # Only what is linked in, so no build tools. Procedural macros are among them, which does no harm.
-tree = cargo("tree", "-e", "normal", "--target", TARGET, "--prefix", "none", "-f", "{p}")
+tree = "".join(cargo("tree", "-p", p, "-e", "normal", "--target", t, "--prefix", "none", "-f", "{p}") for p, t in BUILDS)
 used = {tuple(line.split()[:2]) for line in tree.splitlines() if line}
 packages = [p for p in json.loads(cargo("metadata", "--format-version", "1"))["packages"]
-            if (p["name"], "v" + p["version"]) in used and p["name"] != "nadavoria"]
+            if (p["name"], "v" + p["version"]) in used and p["name"] not in dict(BUILDS)]
 assert packages, "cargo tree and cargo metadata do not agree"
 
 texts, without = collections.defaultdict(list), []
@@ -29,7 +30,9 @@ for p in sorted(packages, key=lambda p: (p["name"], p["version"])):
     if not found:
         without.append(name)
 
-out = ["Nadavoria contains the libraries below. Their source is at https://crates.io/crates/<name>/<version>.", ""]
+out = ["Nadavoria for Windows and for Android contains the libraries below, each what its system needs. Their source is at",
+       "https://crates.io/crates/<name>/<version>. Of i-slint-backend-android-activity it is a changed copy, whose source is",
+       "in Nadavoria's own repository, in android/slint-backend.", ""]
 out += [f"{p['name']} {p['version']}: {p['license']}" + (f" ({', '.join(p['authors'])})" if p["authors"] else "")
         for p in sorted(packages, key=lambda p: (p["name"], p["version"]))]
 if without:

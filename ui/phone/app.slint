@@ -1,0 +1,38 @@
+// The phone's window.
+import { Spot, Stage, Theme, Tile } from "../theme.slint";
+import { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Update, Words } from "../state.slint";
+import { Screens } from "screens.slint";
+
+export { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Spot, Stage, Theme, Tile, Update, Words }
+
+export component AppWindow inherits Window {
+    title: "Nadavoria";
+    preferred-width: 393px;
+    preferred-height: 852px;
+    background: @linear-gradient(160deg, Theme.background, Theme.background-end);
+    default-font-family: Theme.font;
+    default-font-size: Theme.text-size;
+
+    public function focus-search() { screens.focus-search(); }
+    // Keys, Android's back among them, reach nobody once the element that had the focus is gone.
+    public function take-keys() { keys.focus(); }
+    init => { keys.focus(); }
+
+    keys := FocusScope {
+        focus-on-click: false;
+        // Before a text field sees it. Unless somebody takes it, Android closes the app.
+        capture-key-pressed(e) => {
+            if (e.text != Key.Back && e.text != Key.Escape) { return reject; }
+            if (!screens.back()) { Backend.back(); }
+            accept
+        }
+        screens := Screens {
+            // Held sideways, a phone has its buttons or its camera at a side.
+            x: root.safe-area-insets.left;
+            width: root.width - root.safe-area-insets.left - root.safe-area-insets.right;
+            head: root.safe-area-insets.top;
+            foot: root.safe-area-insets.bottom;
+            keyboard: root.virtual-keyboard-size.height;
+        }
+    }
+}

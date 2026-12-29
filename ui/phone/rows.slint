@@ -1,0 +1,606 @@
+// What the phone's pages list: songs, headings, cards and strips, where and as high as `Page.rows` says.
+import { Theme } from "../theme.slint";
+import { Mark } from "../controls.slint";
+import { Backend, CardData, Do, Nav, Now, Page, Phone, Row, RowKind, Saved } from "../state.slint";
+import { Glyph, Sign } from "icons.slint";
+import { Held } from "menu.slint";
+
+// A finger moves something sideways: until it lets go, the page does not scroll.
+export global Drag {
+    in-out property <bool> sideways;
+}
+
+// The room beside the page's content.
+export global Edge {
+    out property <length> margin: 16px;
+    // Android takes a swipe that starts this close to the screen's side as "back".
+    out property <length> back: 24px;
+}
+
+export component Art inherits Rectangle {
+    in property <string> url;
+    in property <bool> round;
+    in property <Sign> empty: Sign.album;
+    property <image> picture: Backend.cover(root.url, root.width, Backend.version);
+    background: Theme.raised;
+    border-radius: root.round ? root.width / 2 : min(Theme.cover-radius, root.width * 0.14);
+    clip: true;
+    if root.picture.width == 0: Glyph {
+        sign: root.empty;
+        size: min(48px, root.width * 0.5);
+        ink: Theme.text.with-alpha(0.35);
+    }
+    Image { width: 100%; height: 100%; source: root.picture; }
+}
+
+// A pill to press, 48px high.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <bool> has-glyph;
+    in property <Sign> glyph;
+    callback clicked;
+    height: 48px;
+    min-width: content.preferred-width;
+    border-radius: min(24px, Theme.corner-radius * 1.4);
+    background: root.primary ? Theme.accent : Theme.text.with-alpha(touch.pressed ? 0.2 : 0.1);
+    opacity: !root.enabled ? 0.4 : root.primary && touch.pressed ? 0.8 : 1;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    content := HorizontalLayout {
+        alignment: center;
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 8px;
+        if root.has-glyph: VerticalLayout {
+            alignment: center;
+            Glyph { sign: root.glyph; size: 20px; ink: root.primary ? Theme.on-accent : Theme.text; }
+        }
+        Text {
+            text: root.text;
+            color: root.primary ? Theme.on-accent : Theme.text;
+            font-size: Theme.text-size;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A sign alone, to press.
+export component Round inherits Rectangle {
+    in property <Sign> sign;
+    in property <string> label;
+    in property <bool> filled;
+    in property <color> ink: Theme.text;
+    callback clicked;
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: Theme.text.with-alpha(touch.pressed ? 0.16 : root.filled ? 0.1 : 0);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    Glyph { sign: root.sign; ink: root.ink; }
+}
+
+// One choice out of several: 36px to see, 48px to hit.
+export component Choose inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 48px;
+    min-width: label.preferred-width + 28px;
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        height: 36px;
+        border-radius: min(18px, Theme.corner-radius);
+        background: root.on ? Theme.text : Theme.text.with-alpha(touch.pressed ? 0.18 : 0.08);
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+    label := Text {
+        text: root.text;
+        font-size: Theme.small-size;
+        font-weight: 600;
+        color: root.on ? Theme.background-end : Theme.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// "E" in a box, as quiet as the words beside it.
+component Explicit inherits VerticalLayout {
+    alignment: center;
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        background: Theme.dim;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Explicit";
+        Text { text: "E"; color: Theme.background; font-size: 10px; font-weight: 800; }
+    }
+}
+
+component Small inherits VerticalLayout {
+    in property <Sign> sign;
+    in property <color> ink: Theme.dim;
+    in property <string> label;
+    alignment: center;
+    horizontal-stretch: 0;
+    Glyph {
+        sign: root.sign;
+        ink: root.ink;
+        size: 14px;
+        accessible-role: image;
+        accessible-label: root.label;
+    }
+}
+
+component TrackRow inherits Rectangle {
+    in property <Row> data;
+    property <bool> in-queue: Page.nav == Nav.queue;
+    property <bool> current: root.in-queue ? Now.index == root.data.index : Now.any && Now.id == root.data.id;
+    // Cannot be played without a network.
+    property <bool> away: Phone.offline && !root.data.here;
+    property <length> dx: swipe.current-position.x - swipe.pressed-position.x;
+    property <bool> locked;
+    property <bool> armed: root.locked && root.dx >= 72px;
+    property <bool> taken;
+    property <bool> held;
+    accessible-role: list-item;
+    accessible-label: root.data.title + ", " + root.data.artist + (root.data.spotify ? ", from Spotify" : ", from YouTube");
+    accessible-item-selected: root.current;
+    accessible-action-default => { root.press(); }
+
+    function press() {
+        if (!root.current) {
+            Backend.act(Do.play, root.data.block, root.data.index);
+        } else if (!Now.playing) {
+            Backend.toggle();
+        }
+    }
+    function menu() {
+        Held.row = root.data;
+        Held.open = true;
+    }
+    function release() {
+        root.locked = false;
+        Drag.sideways = false;
+    }
+    function queue() {
+        Backend.act(Do.append, root.data.block, root.data.index);
+        root.taken = true;
+    }
+
+    // What lies behind the row while it is pulled.
+    if root.locked: Rectangle {
+        x: 0;
+        y: (parent.height - self.height) / 2;
+        width: 40px;
+        height: 40px;
+        border-radius: 20px;
+        background: root.armed ? Theme.accent : Theme.text.with-alpha(0.1);
+        opacity: min(1, root.dx / 48px);
+        Glyph {
+            sign: Sign.queue;
+            size: min(22px, 12px + root.dx * 0.14);
+            ink: root.armed ? Theme.on-accent : Theme.text;
+        }
+    }
+
+    // It stays put, so that what it measures does; the row inside it moves.
+    swipe := SwipeGestureHandler {
+        width: root.width;
+        height: root.height;
+        handle-swipe-right: true;
+        moved => {
+            if (self.swiping && !root.locked
+                && self.absolute-position.x + self.pressed-position.x >= Edge.back
+                && root.dx > 10px && root.dx > 2 * abs(self.current-position.y - self.pressed-position.y)) {
+                root.locked = true;
+                Drag.sideways = true;
+            }
+        }
+        swiped => {
+            if (root.armed) { root.queue(); }
+            root.release();
+        }
+        cancelled => { root.release(); }
+
+        Rectangle {
+            x: !root.locked ? 0px : root.dx < 72px ? max(0px, root.dx) : 72px + (root.dx - 72px) * 0.25;
+            animate x { duration: root.locked ? 0ms : Theme.travel; easing: ease-out; }
+            Rectangle {
+                x: -8px;
+                width: root.width + 16px;
+                border-radius: min(12px, Theme.corner-radius);
+                background: touch.pressed ? Theme.pressed : transparent;
+            }
+            touch := TouchArea {
+                changed pressed => { if (self.pressed) { root.held = false; } }
+                clicked => {
+                    // A flick quicker than the press arrives here as a tap that moved.
+                    if (abs(self.mouse-x - self.pressed-x) < 12px && abs(self.mouse-y - self.pressed-y) < 12px) {
+                        if (!root.held) { root.press(); }
+                    } else if (self.mouse-x - self.pressed-x >= 72px && self.mouse-x - self.pressed-x > 2 * abs(self.mouse-y - self.pressed-y)
+                        && self.absolute-position.x + self.pressed-x >= Edge.back) {
+                        root.queue();
+                    }
+                }
+            }
+            Timer {
+                // The press itself arrives a moment late, so this is a little less than the system's.
+                interval: 450ms;
+                running: touch.pressed && !root.locked;
+                triggered => {
+                    if (!root.held) {
+                        root.held = true;
+                        root.menu();
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                padding-right: 40px;
+                opacity: root.away ? 0.45 : 1;
+                VerticalLayout {
+                    alignment: center;
+                    Art {
+                        width: 48px;
+                        height: 48px;
+                        url: root.data.thumb;
+                        if root.current: Rectangle {
+                            background: #000000a0;
+                            Glyph { sign: Now.playing ? Sign.volume : Sign.play; ink: white; }
+                        }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+                    Text {
+                        text: root.data.title;
+                        color: root.current ? Theme.accent : Theme.text;
+                        font-size: Theme.text-size;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Mark { spotify: root.data.spotify; }
+                        if root.data.explicit: Explicit { }
+                        if root.data.saved == Saved.yes: Small { sign: Sign.downloaded; ink: Theme.accent; label: "Downloaded"; }
+                        if root.data.heart: Small { sign: Sign.heart-full; label: "Liked"; }
+                        if root.data.saved == Saved.coming: Text {
+                            text: Math.round(root.data.progress * 100) + " %";
+                            color: Theme.accent;
+                            font-size: Theme.small-size;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.data.saved == Saved.failed ? "Not downloaded" : root.data.artist;
+                            color: root.data.saved == Saved.failed ? Theme.error : Theme.dim;
+                            font-size: Theme.small-size;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+            Round {
+                x: parent.width - self.width + 12px;
+                y: (parent.height - self.height) / 2;
+                sign: Sign.more;
+                ink: Theme.dim;
+                label: "More for " + root.data.title;
+                clicked => { root.menu(); }
+            }
+        }
+    }
+
+    // The swipe was taken.
+    if root.taken: Rectangle {
+        x: parent.width - self.width + 8px;
+        y: (parent.height - self.height) / 2;
+        width: said.preferred-width;
+        height: 36px;
+        border-radius: 18px;
+        background: Theme.accent;
+        accessible-role: AccessibleRole.text;
+        accessible-label: "Added to the queue";
+        said := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            spacing: 6px;
+            VerticalLayout { alignment: center; Glyph { sign: Sign.check; size: 18px; ink: Theme.on-accent; } }
+            Text { text: "Queued"; color: Theme.on-accent; font-size: Theme.small-size; font-weight: 600; vertical-alignment: center; }
+        }
+        Timer {
+            interval: 900ms;
+            running: true;
+            triggered => { root.taken = false; }
+        }
+    }
+}
+
+component CardView inherits Rectangle {
+    in property <CardData> card;
+    in property <int> block;
+    in property <int> index;
+    property <bool> song: root.card.id != "";
+    property <bool> current: root.song && Now.any && Now.id == root.card.id;
+    property <bool> held;
+    // Flicked too quickly for the strip to see it move: which way.
+    callback flicked(int);
+    accessible-role: button;
+    accessible-label: root.card.title + ", " + root.card.subtitle + (root.card.spotify ? ", from Spotify" : ", from YouTube");
+    accessible-action-default => { root.press(); }
+    // A song plays at once; everything else opens.
+    function press() {
+        if (root.song) {
+            Backend.act(Do.play, root.block, root.index);
+        } else {
+            Backend.open(root.block, root.index);
+        }
+    }
+    touch := TouchArea {
+        changed pressed => { if (self.pressed) { root.held = false; } }
+        clicked => {
+            if (abs(self.mouse-x - self.pressed-x) < 12px && abs(self.mouse-y - self.pressed-y) < 12px) {
+                if (!root.held) { root.press(); }
+            }
+        }
+        // Told also when the finger lifts beside the card.
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && abs(self.mouse-x - self.pressed-x) >= 40px
+                && abs(self.mouse-x - self.pressed-x) > 2 * abs(self.mouse-y - self.pressed-y)) {
+                root.flicked(self.mouse-x < self.pressed-x ? 1 : -1);
+            }
+        }
+    }
+    Timer {
+        interval: 450ms;
+        running: touch.pressed && root.song && !Drag.sideways;
+        triggered => {
+            if (!root.held) {
+                root.held = true;
+                Held.row = {
+                    kind: RowKind.track, block: root.block, index: root.index, id: root.card.id, title: root.card.title,
+                    artist: root.card.subtitle, thumb: root.card.thumb, spotify: root.card.spotify, heart: root.card.heart,
+                };
+                Held.open = true;
+            }
+        }
+    }
+    Art {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.width;
+        opacity: touch.pressed ? 0.7 : 1;
+        round: root.card.round;
+        url: root.card.thumb;
+        empty: root.card.liked ? Sign.heart-full : root.card.round ? Sign.artist : Sign.album;
+        if root.song: Rectangle {
+            x: parent.width - self.width - 8px;
+            y: parent.height - self.height - 8px;
+            width: 32px;
+            height: 32px;
+            border-radius: 16px;
+            background: #000000a0;
+            Glyph { sign: root.current && Now.playing ? Sign.volume : Sign.play; size: 18px; ink: white; }
+        }
+    }
+    VerticalLayout {
+        x: 0;
+        y: root.width + 8px;
+        width: root.width;
+        height: self.preferred-height;
+        spacing: 2px;
+        Text {
+            text: root.card.title;
+            color: root.current ? Theme.accent : Theme.text;
+            font-size: Theme.text-size;
+            font-weight: 600;
+            horizontal-alignment: root.card.round ? center : left;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: root.card.round ? center : start;
+            spacing: 6px;
+            Mark { spotify: root.card.spotify; }
+            Text {
+                max-width: root.width - Theme.small-size - 6px;
+                text: root.card.subtitle;
+                color: Theme.dim;
+                font-size: Theme.small-size;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// The name of a part of the page, and the way to all of it.
+component Head inherits Rectangle {
+    in property <Row> data;
+    property <bool> faced: root.data.kind == RowKind.strip && root.data.thumb != "";
+    if root.faced: Art {
+        x: 0;
+        y: root.height - self.height - 12px;
+        width: 36px;
+        height: 36px;
+        round: true;
+        url: root.data.thumb;
+        empty: Sign.artist;
+    }
+    VerticalLayout {
+        x: root.faced ? 48px : 0px;
+        y: 0;
+        width: root.width - self.x - (root.data.more ? all.width + 8px : 0px);
+        height: root.height - 12px;
+        alignment: end;
+        if root.data.kind == RowKind.strip && root.data.artist != "": Text {
+            text: root.data.artist;
+            color: Theme.dim;
+            font-size: Theme.small-size;
+            overflow: elide;
+        }
+        Text {
+            text: root.data.title;
+            color: Theme.text;
+            font-family: Theme.title-font;
+            font-size: Theme.title-size * 0.7;
+            font-weight: Theme.title-weight;
+            overflow: elide;
+            accessible-role: AccessibleRole.text;
+        }
+    }
+    all := Rectangle {
+        x: root.width - self.width;
+        // Its words stand on the title's line.
+        y: root.height - self.height;
+        width: words.preferred-width + 16px;
+        height: 48px;
+        visible: root.data.more;
+        accessible-role: button;
+        accessible-label: "More of " + root.data.title;
+        accessible-action-default => { Backend.more(root.data.block); }
+        TouchArea { clicked => { Backend.more(root.data.block); } }
+        words := Text {
+            x: parent.width - self.width;
+            text: "More";
+            color: Theme.accent;
+            font-size: Theme.small-size;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Cards in one line that the finger moves, from one side of the screen to the other.
+component StripView inherits Rectangle {
+    in property <Row> data;
+    property <length> wide: Theme.card-size;
+    property <length> step: root.wide + 12px;
+    property <length> head: root.height - Theme.card-size - Theme.text-size * 2.7 - 36px;
+    property <length> least: min(0px, root.width - root.data.cards.length * root.step + 12px);
+    property <length> rest: clamp(-root.data.first * root.step, root.least, 0px);
+    property <length> dx: swipe.current-position.x - swipe.pressed-position.x;
+    property <bool> locked;
+    property <length> base;
+    property <duration> began;
+    property <int> told;
+    // Follows the finger, and gives way only a little past an end.
+    pure function held-to(x: length) -> length {
+        x > 0px ? x * 0.3 : x < root.least ? root.least + (x - root.least) * 0.3 : x
+    }
+    function release() {
+        root.locked = false;
+        Drag.sideways = false;
+    }
+    Head {
+        y: 0;
+        width: root.width;
+        height: root.head;
+        data: root.data;
+    }
+    swipe := SwipeGestureHandler {
+        x: -Edge.margin;
+        y: root.head;
+        width: root.width + 2 * Edge.margin;
+        height: root.height - root.head;
+        handle-swipe-left: true;
+        handle-swipe-right: true;
+        moved => {
+            if (self.swiping && !root.locked
+                && self.pressed-position.x + self.absolute-position.x >= Edge.back
+                && self.pressed-position.x <= self.width - Edge.back
+                && abs(root.dx) > 10px && abs(root.dx) > 1.5 * abs(self.current-position.y - self.pressed-position.y)) {
+                root.base = root.rest;
+                root.told = root.data.first;
+                root.began = animation-tick();
+                root.locked = true;
+                Drag.sideways = true;
+            }
+            // Tells where it is, so that the covers there are fetched.
+            if (root.locked) {
+                if (Math.round(-root.held-to(root.base + root.dx) / root.step) != root.told) {
+                    root.told = Math.round(-root.held-to(root.base + root.dx) / root.step);
+                    Backend.slide(root.data.block, max(0, root.told));
+                }
+            }
+        }
+        swiped => {
+            if (root.locked) {
+                // Comes to rest on a card: a quick flick two further on, a short one on the next.
+                let was = Math.round(-root.base / root.step);
+                let at = Math.round(-root.held-to(root.base + root.dx) / root.step);
+                let on = root.dx < 0px ? 1 : -1;
+                Backend.slide(root.data.block, max(0, animation-tick() - root.began < 200ms ? at + 2 * on
+                    : at == was && abs(root.dx) > 40px ? was + on : at));
+            }
+            root.release();
+        }
+        cancelled => { root.release(); }
+        Rectangle {
+            x: Edge.margin + (root.locked ? root.held-to(root.base + root.dx) : root.rest);
+            animate x { duration: root.locked ? 0ms : Theme.travel; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+            width: root.data.cards.length * root.step;
+            for card[i] in root.data.cards: CardView {
+                x: i * root.step;
+                y: 0;
+                width: root.wide;
+                height: parent.height;
+                card: card;
+                block: root.data.block;
+                index: i;
+                flicked(on) => { Backend.slide(root.data.block, max(0, Math.round(-root.rest / root.step) + 2 * on)); }
+            }
+        }
+    }
+}
+
+export component RowView inherits Rectangle {
+    in property <Row> data;
+    y: root.data.y;
+    height: root.data.height;
+    if root.data.kind == RowKind.track: TrackRow {
+        width: 100%;
+        height: 100%;
+        data: root.data;
+    }
+    if root.data.kind == RowKind.heading: Head {
+        width: 100%;
+        height: 100%;
+        data: root.data;
+    }
+    if root.data.kind == RowKind.strip: StripView {
+        width: 100%;
+        height: 100%;
+        data: root.data;
+    }
+    if root.data.kind == RowKind.cards: Rectangle {
+        // As many as the backend counts, spread over the width.
+        property <int> columns: max(2, Math.floor((root.width + 20px) / (Theme.card-size + 20px)));
+        property <length> wide: min((root.width - (self.columns - 1) * 12px) / self.columns, root.height - 60px);
+        for card[i] in root.data.cards: CardView {
+            x: i * (root.width - parent.wide) / (parent.columns - 1);
+            y: 0;
+            width: parent.wide;
+            height: root.height;
+            card: card;
+            block: root.data.block;
+            index: root.data.index + i;
+        }
+    }
+}

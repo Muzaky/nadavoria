@@ -7,27 +7,54 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "accessibility", "system-tray", "raw-window-handle-06"] }
-ureq = { version = "3.6", default-features = false, features = ["native-tls", "gzip", "json", "socks-proxy"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "renderer-software", "software-renderer-systemfonts"] }
+ureq = { version = "3.6", default-features = false, features = ["gzip", "json", "socks-proxy"] }
 symphonia = { version = "0.6.1", default-features = false, features = ["mkv", "isomp4", "aac", "opt-simd"] }
 symphonia-adapter-libopus = "0.3"
 cpal = "0.18"
 rtrb = "0.4"
-souvlaki = "0.9"
-raw-window-handle = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
 getrandom = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
-webview2-com = "0.39"
 lindera = { version = "7.4.3", default-features = false, features = ["mmap"] }
 # These are in the app already, for the window and the dictionary.
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 svgtypes = "0.16"
 flate2 = "1"
 unicode-normalization = "0.1"
+
+[features]
+# The phone's interface in a window of the desktop, to look at it.
+phone = []
+
+[target.'cfg(windows)'.dependencies]
+slint = { version = "1.19.1", default-features = false, features = ["backend-winit", "accessibility", "system-tray", "raw-window-handle-06"] }
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
+souvlaki = "0.9"
+raw-window-handle = "0.6"
+webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_HiDpi"] }
+
+[target.'cfg(not(windows))'.dependencies]
+# In the app already, under rustls; for checksums.
+ring = "0.17"
+
+[target.'cfg(target_os = "android")'.dependencies]
+slint = { version = "1.19.1", default-features = false, features = ["backend-android-activity-06"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+jni = "0.22"
+
+[workspace]
+members = ["android/app"]
+default-members = ["."]
+exclude = ["android/slint-backend"]
+
+# Slint's own, with the software renderer in place of Skia.
+[patch.crates-io]
+i-slint-backend-android-activity = { path = "android/slint-backend" }
+
 [build-dependencies]
 slint-build = "1.19.1"
 winresource = "0.1"
