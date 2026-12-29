@@ -7,7 +7,7 @@ publish = false
 description = "Joins the apps of a Listen with friends room; it never holds the room itself"
 
 [dependencies]
-tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 serde_json = "1"
