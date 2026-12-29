@@ -81,7 +81,7 @@ export component Screens inherits Rectangle {
         VerticalLayout {
             padding-left: 20px;
             padding-right: 20px;
-            together := RoomContent { most: root.height - 480px - root.floor; }
+            together := RoomContent { most: root.height - 480px - root.floor; closed => { root.alone(); } }
         }
     }
 }

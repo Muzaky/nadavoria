@@ -159,6 +159,7 @@ component Friend inherits Rectangle {
 }
 
 export component RoomContent inherits VerticalLayout {
+    callback closed();
     in property <bool> compact;
     // Room for the list of people on a low screen.
     in property <length> most: 100000px;
@@ -269,7 +270,7 @@ export component RoomContent inherits VerticalLayout {
             primary: true;
             text: "Update Nadavoria";
             clicked => {
-                Together.open = false;
+                root.closed();
                 Phone.player-open = false;
                 Backend.go(Nav.settings);
                 Backend.look-for-update();
@@ -321,7 +322,7 @@ export component RoomContent inherits VerticalLayout {
             text: "Not now";
             clicked => {
                 root.back();
-                Together.open = false;
+                root.closed();
             }
         }
     }
@@ -459,6 +460,7 @@ export component RoomMenu inherits Rectangle {
                     content := RoomContent {
                         compact: true;
                         most: root.anchor.y - 330px;
+                        closed => { root.closed(); }
                     }
                 }
             }

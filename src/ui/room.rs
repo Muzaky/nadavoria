@@ -71,7 +71,8 @@ impl Ui {
         on!(on_share, |ui| os::share(&format!("Listen with me on Nadavoria: {}", invite(&ui.app.room.view().code))));
         on!(on_undo, |ui| ui.app.room.undo());
         os::heard::on_invite(|| later(|ui| ui.invited()));
-        self.invited();
+        // The link that started the app waits for the first page.
+        later(|ui| ui.invited());
     }
 
     /// Goes on with the name that was typed, or the one from before.
