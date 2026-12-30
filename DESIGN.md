@@ -318,6 +318,7 @@ Names a symbol, and the key that does the same, once the pointer has rested on i
 ### Cards / Containers
 - **Cover card:** Cover, then title and subtitle, straight on the ground without a frame. The words of artists are centred under a round picture. Hovered, the cover rises 4px.
 - **Message:** `raised`, 24px radius, above the player with a dismiss button. It fades in and rises 24px. A confirmation (added to the queue) leaves after 3 seconds; a problem stays until it is dismissed.
+- **Update card:** `raised`, above the player: the version, what is new, then Later and Update. The news is the text of the newest release up to its part on installing, as plain lines at small size, at most 160px high (200px on a phone), and scrolls beyond that. Without a text, or after an update failed, Windows has a What's new button that opens the release.
 
 ### Inputs / Fields
 - **Style:** `surface`, 42px high, fully rounded, 16px of room, placeholder in `dim`. The search field has a symbol at the left and, once it holds words, a cross that empties it; it searches 400 ms after the last key, or on Enter. The multi-line field is 92px high with a 14px radius.

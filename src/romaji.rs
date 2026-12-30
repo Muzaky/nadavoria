@@ -264,6 +264,7 @@ impl Reader {
             let dictionary = Release {
                 version: String::new(),
                 page: String::new(),
+                notes: String::new(),
                 url: DICTIONARY.into(),
                 size: SIZE,
                 sha256: SHA256.into(),

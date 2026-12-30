@@ -24,6 +24,7 @@ final class Bridge {
 
     static native void action(int what, long ms);
     static native void network(boolean online, boolean metered);
+    static native void front();
     static native void signedIn(int site, String cookies);
     static native void invited(String link);
 

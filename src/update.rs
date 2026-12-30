@@ -2,7 +2,11 @@
 
 #[cfg(windows)]
 use std::{ffi::OsStr, io::Write, os::windows::ffi::OsStrExt};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, SystemTime},
+};
 
 use serde::Deserialize;
 #[cfg(windows)]
@@ -22,6 +26,9 @@ use crate::{
 /// By the repository's number: after a change of name, somebody else could take the old one.
 const LATEST: &str = "https://api.github.com/repositories/1510112410/releases/latest";
 pub(crate) const FILES: &str = "https://github.com/";
+/// How much is kept of the text of a release, and how much of that shows, in characters and in lines.
+const MAX_NOTES: usize = 10_000;
+const MAX_NEWS: (usize, usize) = (1500, 30);
 const PROGRAM: &str = if cfg!(windows) { "nadavoria.exe" } else { "nadavoria.apk" };
 #[cfg(windows)]
 /// Where installer/nadavoria.iss has Windows list the app.
@@ -32,9 +39,129 @@ pub struct Release {
     pub version: String,
     /// What is new, to read.
     pub page: String,
+    /// The text of that page, in Markdown. Anything may be in it: `news` makes it fit to show.
+    pub notes: String,
     pub(crate) url: String,
     pub(crate) size: u64,
     pub(crate) sha256: String,
+}
+
+/// When GitHub is asked for a newer version, and when one that it has is offered. By the clock on the wall:
+/// the other one stands still while a phone sleeps.
+#[derive(Clone, Copy, Default)]
+pub struct Watch {
+    tried: Option<SystemTime>,
+    /// How often in a row GitHub did not answer.
+    failed: u32,
+    /// Since when the user knows of the version and does not want to hear of it.
+    quiet: Option<SystemTime>,
+}
+
+const MINUTE: Duration = Duration::from_secs(60);
+pub const DAY: Duration = Duration::from_secs(24 * 3600);
+
+impl Watch {
+    pub fn tried(&mut self, answered: bool, now: SystemTime) {
+        self.tried = Some(now);
+        self.failed = if answered { 0 } else { self.failed + 1 };
+    }
+
+    /// How long after a try the next one comes by itself.
+    pub fn wait(&self) -> Duration {
+        match self.failed {
+            0 => DAY,
+            n => (MINUTE * (1 << (n - 1).min(11))).min(DAY),
+        }
+    }
+
+    /// Whether to ask as the app comes to the front. The first try is not for this to make.
+    pub fn due(&self, now: SystemTime) -> bool {
+        let pause = if self.failed == 0 { 15 * MINUTE } else { MINUTE };
+        self.tried.is_some_and(|at| over(at, pause, now))
+    }
+
+    /// The user said "Later", or was told in Settings.
+    pub fn hush(&mut self, now: SystemTime) {
+        self.quiet = Some(now);
+    }
+
+    /// Whether to offer the version that was found; `new` if it was not known before.
+    pub fn offers(&mut self, new: bool, now: SystemTime) -> bool {
+        if new || self.quiet.is_some_and(|since| over(since, DAY, now)) {
+            self.quiet = None;
+        }
+        self.quiet.is_none()
+    }
+}
+
+/// Whether `pause` is over since `at`. It is when the clock was set back, too.
+fn over(at: SystemTime, pause: Duration, now: SystemTime) -> bool {
+    now.duration_since(at).map_or(true, |gone| gone >= pause)
+}
+
+/// What a release says is new, as plain lines, and whether each is an item of a list. How to install it is left out.
+pub fn news(notes: &str) -> Vec<(bool, String)> {
+    let (mut all, (mut left, lines), mut code) = (vec![], MAX_NEWS, false);
+    for line in notes.lines().map(str::trim) {
+        let words = line.trim_start_matches('#').trim_start();
+        if line.starts_with('#') && words.to_lowercase().starts_with("install") {
+            break;
+        }
+        if line.starts_with("```") {
+            code = !code;
+            continue;
+        }
+        let item = ["- ", "* ", "+ "].iter().find_map(|mark| words.strip_prefix(mark));
+        let text = plain(item.unwrap_or(words));
+        if code || text.chars().all(|c| c == '-') {
+            continue;
+        }
+        let long = text.chars().count();
+        if long > left {
+            let some: String = text.chars().take(left).collect();
+            all.push((item.is_some(), format!("{}…", some.trim_end())));
+            break;
+        }
+        left -= long;
+        all.push((item.is_some(), text));
+        if all.len() == lines {
+            break;
+        }
+    }
+    all
+}
+
+/// A line without its Markdown, its tags, and what would turn its letters around.
+fn plain(line: &str) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    while let Some(c) = rest.chars().next() {
+        // Of a link the words stay, of a picture nothing.
+        let picture = rest.starts_with("![");
+        if (c == '[' || picture)
+            && let Some((words, after)) = rest[if picture { 2 } else { 1 }..].split_once("](")
+            && !words.contains('[')
+            && let Some((_, after)) = after.split_once(')')
+        {
+            if !picture {
+                out += &plain(words);
+            }
+            rest = after;
+            continue;
+        }
+        if c == '<'
+            && rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!')
+            && let Some((_, after)) = rest.split_once('>')
+        {
+            rest = after;
+            continue;
+        }
+        rest = &rest[c.len_utf8()..];
+        let turns = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if !matches!(c, '*' | '`') && !turns && !c.is_control() {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// All that GitHub is told when asked for a release.
@@ -65,6 +192,7 @@ fn read(body: &[u8], name: &str) -> Result<Release> {
     struct Answer {
         tag_name: String,
         html_url: String,
+        body: Option<String>,
         assets: Vec<Asset>,
     }
     #[derive(Deserialize)]
@@ -85,6 +213,7 @@ fn read(body: &[u8], name: &str) -> Result<Release> {
         version: version.into(),
         sha256: sha256.to_lowercase(),
         page: a.html_url,
+        notes: a.body.unwrap_or_default().chars().take(MAX_NOTES).collect(),
         url: file.browser_download_url,
         size: file.size,
     })
@@ -213,6 +342,7 @@ mod tests {
         serde_json::json!({
             "tag_name": tag,
             "html_url": "https://github.com/a/b/releases/tag/x",
+            "body": null,
             "assets": [
                 {"name": "nadavoria-setup.exe", "browser_download_url": "https://github.com/no", "size": 1, "digest": null},
                 {"name": "nadavoria.exe", "browser_download_url": url, "size": 2, "digest": digest},
@@ -231,6 +361,74 @@ mod tests {
         assert!(newer("nightly").is_err());
         let r = get("v0.1.10");
         assert_eq!((&*r.version, &*r.url, &*r.sha256), ("0.1.10", "https://github.com/yes", "ab"));
+    }
+
+    #[test]
+    fn opening_the_app_again_asks_again() {
+        let (mut w, start) = (Watch::default(), SystemTime::now());
+        assert!(!w.due(start), "the start asks by itself");
+        w.tried(true, start);
+        assert!(!w.due(start + MINUTE), "not at each glance");
+        assert!(w.due(start + 15 * MINUTE));
+        assert!(w.due(start - 60 * MINUTE), "the clock was set back");
+        assert_eq!(w.wait(), DAY);
+    }
+
+    #[test]
+    fn a_try_that_failed_is_made_again_soon() {
+        let (mut w, start) = (Watch::default(), SystemTime::now());
+        let mut fail = || {
+            w.tried(false, start);
+            w.wait().as_secs() / 60
+        };
+        assert_eq!([fail(), fail(), fail(), fail()], [1, 2, 4, 8]);
+        (0..100).for_each(|_| _ = fail());
+        assert_eq!(w.wait(), DAY, "at last as seldom as ever");
+        assert!(!w.due(start) && w.due(start + MINUTE));
+        w.tried(true, start);
+        assert_eq!(w.wait(), DAY);
+        w.tried(false, start);
+        assert_eq!(w.wait(), MINUTE);
+    }
+
+    #[test]
+    fn later_is_a_day_later_or_the_next_version() {
+        let (mut w, start) = (Watch::default(), SystemTime::now());
+        assert!(w.offers(true, start));
+        w.hush(start);
+        assert!(!w.offers(false, start + 60 * MINUTE));
+        assert!(w.offers(false, start + DAY));
+        w.hush(start);
+        assert!(w.offers(true, start + MINUTE), "another version");
+        assert!(w.offers(false, start + 2 * MINUTE), "nobody said later to this one");
+    }
+
+    #[test]
+    fn news_are_plain_and_end_before_how_to_install() {
+        let notes = "Play it **together**.\r\n\r\n## New\r\n- **Rooms:** press <kbd>G</kbd>, see [the `docs`](https://x.example/a).\r\n\
+            * ![a picture](https://x.example/b.png)\r\n* 2 < 3 [sic]\u{202e}\u{7}\r\n---\r\n```\r\nab12  file\r\n```\r\n\
+            ## Install or update on Windows\r\n- Click **Update**";
+        let news_of = |notes: &str| news(notes).into_iter().map(|(i, t)| format!("{}{t}", if i { "• " } else { "" }));
+        assert_eq!(
+            news_of(notes).collect::<Vec<_>>(),
+            ["Play it together.", "New", "• Rooms: press G, see the docs.", "• 2 < 3 [sic]"]
+        );
+        assert!(news("").is_empty() && news("\n \n## Install\nx").is_empty());
+    }
+
+    #[test]
+    fn long_news_are_cut() {
+        let long = news(&"é".repeat(5000));
+        assert_eq!((long.len(), long[0].1.chars().count()), (1, MAX_NEWS.0 + 1));
+        assert!(long[0].1.ends_with('…'));
+        assert_eq!(news(&"- a\n".repeat(500)).len(), MAX_NEWS.1);
+        for odd in ["[", "[a](", "![", "<b", "**", "[](x)", "<", "# ", "[[a](b)](c)"] {
+            news(odd);
+        }
+        let mut a: serde_json::Value =
+            serde_json::from_slice(&answer("v1.0.0", "https://github.com/yes", "sha256:ab".into())).unwrap();
+        a["body"] = "x".repeat(200_000).into();
+        assert_eq!(read(a.to_string().as_bytes(), PROGRAM).unwrap().notes.len(), MAX_NOTES);
     }
 
     #[test]
@@ -295,6 +493,7 @@ mod tests {
         Release {
             version: String::new(),
             page: String::new(),
+            notes: String::new(),
             url: String::new(),
             size: 0,
             sha256: sha256(b"apk").unwrap(),

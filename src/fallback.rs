@@ -254,7 +254,7 @@ mod tests {
         let exe = dir.path().join(OURS);
         let release = |program: &[u8]| {
             let sha256 = update::sha256(program).unwrap();
-            Ok(Release { version: "1".into(), page: "".into(), url: "".into(), size: 3, sha256 })
+            Ok(Release { version: "1".into(), page: "".into(), notes: "".into(), url: "".into(), size: 3, sha256 })
         };
         let age = |days: u64| {
             let f = fs::File::options().write(true).open(&exe).unwrap();

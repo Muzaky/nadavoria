@@ -1,0 +1,25 @@
+// What is new in the version that is offered, for both interfaces.
+import { Theme } from "theme.slint";
+import { Update } from "state.slint";
+
+export component NewsLines inherits VerticalLayout {
+    alignment: start;
+    spacing: 8px;
+    for line in Update.news: HorizontalLayout {
+        spacing: 8px;
+        if line.item: Text {
+            text: "•";
+            color: Theme.dim;
+            font-size: Theme.small-size;
+            accessible-role: none;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: line.text;
+            color: Theme.text;
+            font-size: Theme.small-size;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+    }
+}

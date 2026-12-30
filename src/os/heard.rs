@@ -23,6 +23,7 @@ static INVITES: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// One that the system told of.
 static INVITE: Mutex<Option<String>> = Mutex::new(None);
 static INVITED: Mutex<Option<Hook>> = Mutex::new(None);
+static FRONT: Mutex<Option<Hook>> = Mutex::new(None);
 
 /// Buttons go to this player from now on.
 pub fn listen(player: &Arc<Player>) {
@@ -34,6 +35,7 @@ pub fn deafen() {
     *lock(&PLAYER) = Weak::new();
     *lock(&CHANGED) = None;
     *lock(&INVITED) = None;
+    *lock(&FRONT) = None;
 }
 
 /// Other starts of the app leave invites in the folder `data`.
@@ -107,6 +109,18 @@ pub fn set_network(online: bool, metered: bool) {
     }
 }
 
+/// The app is in sight again.
+pub fn came_to_front() {
+    if let Some(tell) = &*lock(&FRONT) {
+        tell();
+    }
+}
+
+/// `came` is called whenever the app comes to the front.
+pub fn on_front(came: impl Fn() + Send + 'static) {
+    *lock(&FRONT) = Some(Box::new(came));
+}
+
 /// Online and metered; `None` while nobody has told.
 pub fn network() -> Option<(bool, bool)> {
     *lock(&NETWORK)
@@ -144,9 +158,14 @@ mod tests {
         assert_eq!((invite(), invite()), (Some("K7P2MX".into()), None), "once");
         set_invite("nadavoria://join/K7P-2MX");
         assert_eq!((invite(), TOLD.load(Relaxed)), (Some("K7P2MX".into()), 2));
+        came_to_front();
+        on_front(|| _ = TOLD.fetch_add(1, Relaxed));
+        came_to_front();
+        assert_eq!(TOLD.load(Relaxed), 3);
         deafen();
+        came_to_front();
         look_for_invite();
         set_network(true, false);
-        assert_eq!((network(), TOLD.load(Relaxed)), (Some((true, false)), 2));
+        assert_eq!((network(), TOLD.load(Relaxed)), (Some((true, false)), 3));
     }
 }

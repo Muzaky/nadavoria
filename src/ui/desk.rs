@@ -157,6 +157,7 @@ impl Ui {
     /// Shows the window, once the event loop runs.
     pub(super) fn start_outside(self: &Rc<Self>) {
         self.show();
+        shell::on_front(|| later(|ui| ui.came_to_front()));
         if self.outside.tray.is_some() && !shell::on_tray_menu(|| later(|ui| ui.open_menu())) {
             log::line("the tray keeps Windows' own menu");
         }

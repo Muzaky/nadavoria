@@ -45,6 +45,7 @@ pipe/                     the server that joins the apps of a room and passes by
 src/signin.rs             the sign-in window (WebView2), run as `nadavoria --sign-in`
 src/update.rs             asks GitHub for a newer release and swaps the running exe, or on a phone hands the APK to
                           Android; releases need `nadavoria.exe` and `nadavoria.apk` as assets
+ui/news.slint             what is new in the version that the update card offers, for both
 src/app.rs, src/os/       puts the app together; what only a system can do (sealing, sign-in, opening a page)
 src/ui/desk.rs, phone.rs  what only a desktop, or only a phone, has around the window
 src/ui/offline.rs         the phone's network: data saver, downloading a whole list, starting without one

@@ -1,5 +1,6 @@
 import { Theme } from "../theme.slint";
 import { Backend, Now, Together, Update } from "../state.slint";
+import { NewsLines } from "../news.slint";
 import { Glyph, Sign } from "icons.slint";
 import { MiniPlayer } from "mini.slint";
 import { Tabs } from "tabs.slint";
@@ -101,6 +102,16 @@ export component Frame inherits Rectangle {
                 font-size: Theme.text-size;
                 font-weight: 600;
                 wrap: word-wrap;
+            }
+            if Update.news.length > 0: VerticalLayout {
+                padding-top: 4px;
+                padding-bottom: 8px;
+                // On a screen too short for them they scroll.
+                Flickable {
+                    height: min(news.preferred-height, clamp(root.edge - root.head - 180px, 40px, 200px));
+                    content-height: news.preferred-height;
+                    news := NewsLines { width: parent.width; }
+                }
             }
             Text {
                 text: Update.loading ? "Updating… " + Math.round(Update.progress * 100) + " %"

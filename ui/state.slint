@@ -184,10 +184,15 @@ export global Now {
     in property <bool> floating;
 }
 
+// A line of what is new in it. An item of a list gets a dot.
+export struct News { item: bool, text: string }
+
 // A newer version of the app.
 export global Update {
     // Empty while there is none.
     in property <string> version;
+    // Empty when its release says nothing.
+    in property <[News]> news;
     // It is offered above the player.
     in property <bool> offered;
     in property <bool> asking;

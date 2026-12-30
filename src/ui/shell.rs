@@ -1,6 +1,6 @@
 //! What Windows shows of the app outside its window: media keys and flyout, tray, one instance.
 
-use std::{ffi::c_void, path::PathBuf, time::Duration};
+use std::{ffi::c_void, path::PathBuf, sync::OnceLock, time::Duration};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -122,6 +122,15 @@ unsafe extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
     fn GetUpdateRect(window: *mut c_void, rect: *mut c_void, erase: i32) -> i32;
     fn SystemParametersInfoW(what: u32, n: u32, out: *mut c_void, change: u32) -> i32;
+    fn SetWinEventHook(
+        first: u32,
+        last: u32,
+        module: *mut c_void,
+        hear: unsafe extern "system" fn(*mut c_void, u32, *mut c_void, i32, i32, u32, u32),
+        process: u32,
+        thread: u32,
+        flags: u32,
+    ) -> *mut c_void;
 }
 
 #[link(name = "dwmapi")]
@@ -157,7 +166,6 @@ pub fn painted(window: &slint::Window) -> bool {
 /// Calls `open` for a right click on the tray's symbol, in place of Windows' own menu. `false`
 /// when the symbol's window is not found: then that menu stays.
 pub fn on_tray_menu(open: fn()) -> bool {
-    use std::sync::OnceLock;
     use windows::{
         Win32::{
             Foundation::{HWND, LPARAM, LRESULT, WPARAM},
@@ -401,6 +409,24 @@ pub fn raise(window: &slint::Window) {
     window.set_minimized(false);
     if let Some(h) = hwnd(window) {
         unsafe { SetForegroundWindow(h) };
+    }
+}
+
+/// `came` is called, on this thread, whenever a window of the app comes to the front: out of the tray, from the
+/// taskbar, or from behind another. The thread needs an event loop.
+pub fn on_front(came: fn()) {
+    const FOREGROUND: u32 = 3;
+    static CAME: OnceLock<fn()> = OnceLock::new();
+    unsafe extern "system" fn hear(_: *mut c_void, _: u32, _: *mut c_void, _: i32, _: i32, _: u32, _: u32) {
+        CAME.get().into_iter().for_each(|came| came());
+    }
+    if CAME.set(came).is_ok() {
+        let me = std::process::id();
+        // It stays until the process ends.
+        let hook = unsafe { SetWinEventHook(FOREGROUND, FOREGROUND, std::ptr::null_mut(), hear, me, 0, 0) };
+        if hook.is_null() {
+            log::line("Windows does not tell when the window comes to the front");
+        }
     }
 }
 

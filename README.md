@@ -330,7 +330,7 @@ Nadavoria has no telemetry. It contacts:
   the room's code, the internet addresses of those in it, and how much is sent and when. The names, songs and queue are
   encrypted between the apps, and it keeps no record of them. The host's app sends each song's title and video ID to the friends;
   every app then gets the audio itself. Whoever has a room's code can join it, so send it only to people you want there.
-- **GitHub**, when Nadavoria starts and once a day, to ask for the newest version. It receives nothing about you or your
+- **GitHub**, when you open Nadavoria and once a day, to ask for the newest version. It receives nothing about you or your
   music. You can switch this off in Settings. It is also asked for the list of themes and their pictures when you open
   Settings, and for a theme when you get one or the one you chose is missing. Unless you have your own yt-dlp, the setup
   and the app get it there too, and look for a newer one every week. The dictionary for Romaji comes from there when

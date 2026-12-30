@@ -511,7 +511,7 @@ component SettingsPage inherits Flickable {
             }
             Toggle {
                 text: "Look for updates by itself";
-                note: "Asks GitHub when Nadavoria starts and once a day.";
+                note: "Asks GitHub when you open Nadavoria and once a day.";
                 on: Prefs.look-for-updates;
                 clicked => { Backend.set-look-for-updates(!Prefs.look-for-updates); }
             }

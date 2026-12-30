@@ -135,6 +135,7 @@ impl Ui {
 
     pub(super) fn start_outside(self: &Rc<Self>) {
         self.show();
+        heard::on_front(|| later(|ui| ui.came_to_front()));
         heard::on_network(|| later(|ui| ui.network_changed()));
         self.network_changed();
     }

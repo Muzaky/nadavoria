@@ -36,6 +36,7 @@ pub unsafe extern "system" fn JNI_OnLoad(vm: *mut sys::JavaVM, _: *mut c_void) -
             let natives = [
                 NativeMethod::from_raw_parts(jni_str!("action"), jni_str!("(IJ)V"), action as *mut c_void),
                 NativeMethod::from_raw_parts(jni_str!("network"), jni_str!("(ZZ)V"), network as *mut c_void),
+                NativeMethod::from_raw_parts(jni_str!("front"), jni_str!("()V"), front as *mut c_void),
                 NativeMethod::from_raw_parts(
                     jni_str!("invited"),
                     jni_str!("(Ljava/lang/String;)V"),
@@ -64,6 +65,10 @@ extern "system" fn action(_: *mut sys::JNIEnv, _: sys::jclass, what: sys::jint, 
 
 extern "system" fn network(_: *mut sys::JNIEnv, _: sys::jclass, online: sys::jboolean, metered: sys::jboolean) {
     let _ = catch_unwind(|| heard::set_network(online, metered));
+}
+
+extern "system" fn front(_: *mut sys::JNIEnv, _: sys::jclass) {
+    let _ = catch_unwind(heard::came_to_front);
 }
 
 extern "system" fn invited<'local>(mut env: EnvUnowned<'local>, _: JClass<'local>, link: JString<'local>) {

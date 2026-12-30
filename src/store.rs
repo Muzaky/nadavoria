@@ -136,7 +136,7 @@ pub struct Settings {
     pub discord_names_app: bool,
     /// Japanese lyrics in Latin letters, too.
     pub romaji: bool,
-    /// Ask GitHub for a newer version, at the start and once a day.
+    /// Ask GitHub for a newer version, when the app is opened and once a day.
     pub look_for_updates: bool,
     /// What friends call the user in a room; empty until they said it.
     pub room_name: String,

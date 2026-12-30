@@ -30,14 +30,14 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering::Relaxed},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use slint::{ComponentHandle, Global, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 use crate::{
-    AppWindow, Backend, CardData, Do, Have, Nav, Now, Offer, Page, Phase, Prefs, Preset, Row, RowKind, Saved, Spot,
-    Stage, Theme as Look, Tile, Update, Who, WordLine, Words,
+    AppWindow, Backend, CardData, Do, Have, Nav, News, Now, Offer, Page, Phase, Prefs, Preset, Row, RowKind, Saved,
+    Spot, Stage, Theme as Look, Tile, Update, Who, WordLine, Words,
     account::{Account, Profile},
     cache::Cache,
     catalog::{Catalog, LibraryList},
@@ -296,6 +296,7 @@ struct Ui {
     /// A newer version of the app.
     release: RefCell<Option<update::Release>>,
     look_again: Timer,
+    watch_updates: Cell<update::Watch>,
     /// The themes that can be had, once the list came, and what Settings shows of them.
     shop: RefCell<Vec<shop::Offer>>,
     offers: Rc<VecModel<Offer>>,
@@ -486,6 +487,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
         save: Timer::default(),
         release: RefCell::default(),
         look_again: Timer::default(),
+        watch_updates: Cell::default(),
         shop: RefCell::default(),
         offers,
         listed: Cell::default(),
@@ -503,10 +505,7 @@ pub fn run(app: Arc<App>) -> Result<()> {
     ui.show_player();
     ui.fetch_missing();
     // The first page comes first.
-    Timer::single_shot(Duration::from_secs(10), || later(|ui| ui.look_for_update(false)));
-    ui.look_again.start(TimerMode::Repeated, Duration::from_secs(24 * 3600), || {
-        later(|ui| ui.look_for_update(false));
-    });
+    ui.look_again_in(Duration::from_secs(10));
     // The window gets its handle once the loop runs, and is hidden until then.
     later(|ui| ui.start_outside());
     let r = slint::run_event_loop_until_quit().map_err(broken);
@@ -859,7 +858,10 @@ impl Ui {
         });
         on!(on_look_for_update, |ui| ui.look_for_update(true));
         on!(on_update, |ui| ui.update());
-        on!(on_update_later, |ui| Update::get(&ui.window).set_offered(false));
+        on!(on_update_later, |ui| {
+            Update::get(&ui.window).set_offered(false);
+            ui.watch(|w| w.hush(SystemTime::now()));
+        });
         on!(on_update_page, |ui| {
             if let Some(r) = &*ui.release.borrow() {
                 ui.open_page(&r.page);
@@ -1942,8 +1944,27 @@ impl Ui {
         if library { self.load_library() } else { self.show_rows(true) }
     }
 
-    /// Asks for a newer version, and offers one once. Without `asked`, trouble goes to the log only.
+    fn watch<T>(&self, f: impl FnOnce(&mut update::Watch) -> T) -> T {
+        let mut w = self.watch_updates.get();
+        let got = f(&mut w);
+        self.watch_updates.set(w);
+        got
+    }
+
+    fn look_again_in(&self, wait: Duration) {
+        self.look_again.start(TimerMode::SingleShot, wait, || later(|ui| ui.look_for_update(false)));
+    }
+
+    /// The app came to the front. It may have run for days in the tray or behind the home screen.
+    fn came_to_front(self: &Rc<Self>) {
+        if self.watch_updates.get().due(SystemTime::now()) {
+            self.look_for_update(false);
+        }
+    }
+
+    /// Asks for a newer version, and offers it. Without `asked`, trouble goes to the log only.
     fn look_for_update(self: &Rc<Self>, asked: bool) {
+        self.look_again_in(update::DAY);
         let u = Update::get(&self.window);
         if u.get_asking() || u.get_loading() || !asked && !self.app.settings.lock().unwrap().look_for_updates {
             return;
@@ -1956,15 +1977,24 @@ impl Ui {
         spawn(
             move || update::newer(&app.http),
             move |ui, found| {
-                let u = Update::get(&ui.window);
+                let (u, now) = (Update::get(&ui.window), SystemTime::now());
                 u.set_asking(false);
                 u.set_failed(false);
+                ui.watch(|w| w.tried(found.is_ok(), now));
+                ui.look_again_in(ui.watch_updates.get().wait());
                 let note = match found {
                     Ok(Some(r)) => {
-                        if ui.release.borrow().as_ref() != Some(&r) {
-                            u.set_version(r.version.as_str().into());
-                            u.set_offered(!asked);
-                            *ui.release.borrow_mut() = Some(r);
+                        let new = ui.release.borrow().as_ref().is_none_or(|had| had.version != r.version);
+                        let news = update::news(&r.notes).into_iter();
+                        let news: Vec<_> = news.map(|(item, text)| News { item, text: text.into() }).collect();
+                        u.set_news(ModelRc::new(VecModel::from(news)));
+                        u.set_version(r.version.as_str().into());
+                        *ui.release.borrow_mut() = Some(r);
+                        if ui.watch(|w| w.offers(new, now)) && !asked {
+                            u.set_offered(true);
+                        } else if asked && !u.get_offered() {
+                            // Settings shows it now.
+                            ui.watch(|w| w.hush(now));
                         }
                         ""
                     }

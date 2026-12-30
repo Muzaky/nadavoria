@@ -1,6 +1,7 @@
 import { Spot, Stage, Theme, Tile } from "theme.slint";
-import { Button, Cover, Edge, Hint, Icon, IconButton, Ring, Scene } from "controls.slint";
+import { Button, Cover, Edge, Hint, Icon, IconButton, Ring, Scene, Scroll } from "controls.slint";
 import { Backend, Lists, Nav, Now, Page, Phone, Prefs, Sleep, Tip, Together, Update, Words } from "state.slint";
+import { NewsLines } from "news.slint";
 import { PlayBar } from "playbar.slint";
 import { Content } from "pages.slint";
 import { ListsView } from "lists.slint";
@@ -436,13 +437,13 @@ export component AppWindow inherits Window {
         offer := Rectangle {
             property <float> out: Update.offered ? 1 : 0;
             animate out { duration: Theme.place; easing: ease-out; }
-            property <bool> narrow: root.width < 620px;
+            property <bool> tells: Update.news.length > 0;
             visible: self.out > 0;
             opacity: self.out;
             x: (root.width - self.width) / 2;
             y: player.y - self.height - 12px + (Theme.still ? 0px : (1 - self.out) * 24px);
             width: min(root.width - 48px, 560px);
-            height: self.narrow ? told.preferred-height + 84px : max(64px, told.preferred-height + 28px);
+            height: told.preferred-height;
             border-radius: min(24px, Theme.corner-radius * 1.4);
             background: Theme.raised;
             drop-shadow-blur: 24px;
@@ -452,37 +453,53 @@ export component AppWindow inherits Window {
             TouchArea { }
             if Theme.pixel: Edge { }
             told := VerticalLayout {
-                x: 20px;
-                y: offer.narrow ? 14px : (parent.height - self.height) / 2;
-                width: offer.narrow ? parent.width - 40px : parent.width - choices.width - 48px;
-                height: self.preferred-height;
-                spacing: 2px;
-                Text {
-                    text: Update.version == "" ? "" : "Nadavoria " + Update.version + " is here";
-                    color: Theme.text;
-                    font-size: Theme.text-size;
-                    font-weight: 600;
-                    wrap: word-wrap;
-                    accessible-role: text;
+                width: 100%;
+                padding: 14px;
+                padding-top: 16px;
+                spacing: 12px;
+                HorizontalLayout {
+                    padding-left: 6px;
+                    Text {
+                        text: Update.version == "" ? "" : "Nadavoria " + Update.version + " is here";
+                        color: Theme.text;
+                        font-size: Theme.text-size;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
                 }
-                Text {
-                    text: Update.loading ? "Updating… " + Math.round(Update.progress * 100) + " %"
-                        : Update.failed ? Update.note : "Restarts at the same place in the song.";
-                    color: Update.failed && !Update.loading ? Theme.error : Theme.dim;
-                    font-size: Theme.small-size;
-                    wrap: word-wrap;
-                    accessible-role: text;
+                if offer.tells: Scroll {
+                    height: min(news.preferred-height, min(160px, player.y - 160px));
+                    content-height: news.preferred-height;
+                    covered: 0px;
+                    news := NewsLines { x: 6px; width: parent.width - 30px; }
                 }
-            }
-            choices := HorizontalLayout {
-                x: parent.width - self.width - 14px;
-                y: offer.narrow ? parent.height - self.height - 14px : (parent.height - self.height) / 2;
-                width: self.preferred-width;
-                height: self.preferred-height;
-                spacing: 8px;
-                Button { text: "What’s new"; enabled: Update.offered; clicked => { Backend.update-page(); } }
-                Button { text: "Later"; enabled: Update.offered && !Update.loading; clicked => { Backend.update-later(); } }
-                Button { text: "Update"; primary: true; enabled: Update.offered && !Update.loading; clicked => { Backend.update(); } }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    spacing: 8px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: Update.loading ? "Updating… " + Math.round(Update.progress * 100) + " %"
+                            : Update.failed ? Update.note : "Restarts at the same place in the song.";
+                        color: Update.failed && !Update.loading ? Theme.error : Theme.dim;
+                        font-size: Theme.small-size;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        accessible-role: text;
+                    }
+                    if !offer.tells || Update.failed: VerticalLayout {
+                        alignment: center;
+                        Button { text: "What’s new"; enabled: Update.offered; clicked => { Backend.update-page(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { text: "Later"; enabled: Update.offered && !Update.loading; clicked => { Backend.update-later(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button { text: "Update"; primary: true; enabled: Update.offered && !Update.loading; clicked => { Backend.update(); } }
+                    }
+                }
             }
         }
     }
