@@ -3394,7 +3394,7 @@ dependencies = [
 
 [[package]]
 name = "nadavoria"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "cpal",
  "flate2",
