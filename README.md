@@ -42,6 +42,10 @@ One 15 MB program with no background service and no open port.
 
 - **Search and browse** songs, videos, albums, artists, playlists, podcasts and episodes. Results come as you type.
 - **Playback** without gaps between tracks, with a queue, shuffle, repeat and 24/7 live streams.
+- **Song transitions** in Settings. Pick a fixed crossfade of 1–12 seconds or let AutoMix blend songs on the beat,
+  for up to 5–12 seconds. It shortens loud transitions, leaves strong endings alone, brings the next song in as loud as
+  the last, and lets a song go as an echo when the tempos do not match.
+  Off keeps gapless playback.
 - **Only the music:** songs show and play in place of their music videos. When YouTube Music has only the video, talking,
   scenes and silence in it are left out where people marked them. You can switch this off in Settings.
 - **Listen with friends**: start a room, send the link, and everybody hears the same song at the same moment, on Windows
@@ -59,8 +63,9 @@ One 15 MB program with no background service and no open port.
   does the switch, which keeps your curve.
 - **Even volume:** loud songs are turned down, so that you need not reach for the volume. Quiet ones stay as they were
   recorded. You can switch this off in Settings.
-- **Endless play and radio:** when your queue ends, similar songs follow. **Start radio** in a song's menu plays songs
-  like it. You can switch endless play off in Settings.
+- **Endless play and radio:** when your queue ends, similar songs follow. With AutoMix, Nadavoria listens to the start of
+  the next three and plays the one first that fits best by tempo, key, voices and loudness, unless you save data.
+  **Start radio** in a song's menu plays songs like it. You can switch endless play off in Settings.
 - **Likes and playlists:** press the heart of a song, or the plus in the player to put it in a playlist. Each song's menu does
   the same. This needs a sign-in.
 - **Your Spotify, too**, if you sign in to it: its Home, your playlists, albums, artists and liked songs. Show YouTube,
@@ -325,7 +330,7 @@ Nadavoria has no telemetry. It contacts:
   for your Home, library and lists, using your sign-in and a short-lived code; nothing runs in the background, and
   nothing you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music
   for the title and artist, without your account.
-- **Discord**, only if you switch on **Settings → Playback → Discord Rich Presence**. The Discord app on your PC
+- **Discord**, only if you switch on **Settings → Discord → Show what you play**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit.
 - **rooms.fireis.my.id**, only while you look for a room or are in one. This server connects the apps of a room. It sees
@@ -406,6 +411,29 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
 The Android app is built with `python scripts/android.py`; [CLAUDE.md](CLAUDE.md#run-and-verify) says what it needs.
+
+### Optional beat and voice detection on Windows x64
+
+AutoMix runs without extra files. To try [Beat This! Small](https://github.com/CPJKU/beat_this)
+for beat and downbeat detection, and [Spleeter](https://github.com/deezer/spleeter) to keep two voices from
+singing over each other, run these commands from an x64 Visual Studio developer shell with Python 3.
+
+```powershell
+cargo build --release --target-dir target/dist
+python scripts/beat-this.py
+```
+
+The script downloads the ONNX conversions of [Beat This!](https://huggingface.co/nilsbc/beat-this-onnx)
+and [Spleeter](https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-fp16)
+and Microsoft's ONNX Runtime CPU files, checks their hashes, and prepares the models locally.
+Keep the resulting `beat-this` folder beside `target/dist/release/nadavoria.exe`.
+The regular installer does not include that folder.
+
+Choose **Settings → Song transitions → AutoMix**. The worker is used while the folder is there.
+A local worker analyzes the end of one track and the start of the next when that is prepared, then exits. It also hears
+when the last words are over, so that AutoMix neither cuts them off nor waits through a long ending without any.
+Audio stays in memory. AutoMix uses standard signal analysis if the worker is missing, takes too long,
+or cannot find a steady pulse. Rename the folder to compare both methods on the same queue.
 
 ### Development
 

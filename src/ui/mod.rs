@@ -840,9 +840,21 @@ impl Ui {
             ui.change(|s| s.endless = on);
             ui.app.player.snapshot().last.then(|| ui.show_player());
         });
-        on!(on_set_blend, |ui, on| {
-            ui.change(|s| s.blend = on);
-            ui.app.player.set_blend(on);
+        on!(on_transition, |ui, mode, seconds| {
+            ui.change(|s| {
+                s.blend = mode != 0;
+                s.transitions.fixed = mode == 1;
+                s.transitions.seconds = seconds.clamp(1, 12) as u8;
+            });
+            ui.apply_transitions();
+        });
+        on!(on_set_longest, |ui, seconds| {
+            ui.change(|s| s.transitions.longest = seconds.clamp(5, 12) as u8);
+            ui.apply_transitions();
+        });
+        on!(on_set_gapless_albums, |ui, on| {
+            ui.change(|s| s.transitions.albums = on);
+            ui.apply_transitions();
         });
         on!(on_set_even_volume, |ui, on| {
             ui.change(|s| s.even_volume = on);
@@ -2099,6 +2111,11 @@ impl Ui {
         }
     }
 
+    fn apply_transitions(&self) {
+        let s = self.app.settings.lock().unwrap();
+        self.app.player.set_blend(s.blend.then_some(s.transitions));
+    }
+
     fn show_choices(&self) {
         let p = Prefs::get(&self.window);
         let s = self.app.settings.lock().unwrap();
@@ -2130,7 +2147,16 @@ impl Ui {
         p.set_data_saver(s.quality == Quality::DataSaver);
         p.set_close_to_tray(s.close_to_tray);
         p.set_endless(s.endless);
-        p.set_blend(s.blend);
+        p.set_transition(if !s.blend {
+            0
+        } else if s.transitions.fixed {
+            1
+        } else {
+            2
+        });
+        p.set_seconds(s.transitions.seconds.clamp(1, 12) as i32);
+        p.set_longest(s.transitions.longest.clamp(5, 12) as i32);
+        p.set_albums(s.transitions.albums);
         p.set_even_volume(s.even_volume);
         p.set_skip(s.skip);
         p.set_shows(s.shows as i32);
