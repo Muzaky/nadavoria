@@ -50,7 +50,7 @@ use crate::{
     matching::Matcher,
     model::{CardKind, Filter, Item, Track},
     net::Http,
-    os::{self, Site},
+    os,
     pack::{self, Art},
     player::{Player, Snapshot},
     queue::Repeat,
@@ -496,6 +496,8 @@ pub fn run(app: Arc<App>) -> Result<()> {
         saved: Cell::new((0, first.volume, first.queue.shuffle, first.queue.repeat)),
     });
     UI.set(Some(ui.clone()));
+    #[cfg(windows)]
+    ui.app.account.when_rejected(|| later(Ui::renew));
     Prefs::get(&ui.window).set_signed_in(ui.app.account.signed_in());
     ui.connect();
     ui.dress();
@@ -779,10 +781,7 @@ impl Ui {
         on!(on_ask_lists, |ui| ui.ask_lists());
         on!(on_close_lists, |ui| ui.close_lists());
         on!(on_dismiss, |ui| ui.app.player.dismiss());
-        on!(on_sign_in, |ui| {
-            let data = ui.app.paths.data.clone();
-            ui.account(move |a| a.sign_in(&os::sign_in(Site::YouTube, &data)?).map(drop))
-        });
+        on!(on_sign_in, |ui| ui.account(Account::sign_in_window));
         on!(on_sign_in_with, |ui, pasted| ui.account(move |a| a.sign_in(&pasted).map(drop)));
         on!(on_switch_account, |ui, i| ui.account(move |a| a.switch(i as u32).map(drop)));
         on!(on_sign_out, |ui| ui.account(|a| a.sign_out()));
@@ -2188,6 +2187,34 @@ impl Ui {
                 };
                 Prefs::get(&ui.window).set_account_note(note.into());
                 ui.show_settings(false);
+            },
+        );
+    }
+
+    /// YouTube takes the session no more: what needs an account comes back once the browser had new cookies for it.
+    #[cfg(windows)]
+    fn renew(self: &Rc<Self>) {
+        let app = self.app.clone();
+        spawn(
+            move || app.account.renew(),
+            |ui, renewed| {
+                if !renewed {
+                    return;
+                }
+                Prefs::get(&ui.window).set_refused(false);
+                if ui.app.player.snapshot().message.contains(&Error::SessionRejected.to_string()) {
+                    ui.app.player.dismiss();
+                }
+                ui.outdated();
+                ui.learn_likes();
+                let (place, failed) = {
+                    let views = ui.views.borrow();
+                    (views.now().place.clone(), matches!(views.now().state, State::Failed { .. }))
+                };
+                if failed || matches!(place, Place::Home | Place::Library | Place::History) {
+                    ui.load();
+                }
+                ui.show_settings(true);
             },
         );
     }

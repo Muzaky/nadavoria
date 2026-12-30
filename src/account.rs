@@ -4,7 +4,8 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use crate::{
     innertube::{InnerTube, WEB_AGENT, web_remix_version},
     model::Card,
     net::host,
+    os::{self, Site},
     parse::{self, logged_in, text},
     store::{read_json, write_json},
 };
@@ -34,6 +36,7 @@ struct Session {
     handle: String,
     auth_user: u32,
     saved_at: u64,
+    browser: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -62,13 +65,39 @@ pub struct Status {
 pub struct Account {
     yt: Arc<InnerTube>,
     file: PathBuf,
+    data: PathBuf,
     session: Mutex<Session>,
+    /// Held while the session changes. When it was last tried to renew it.
+    changes: Mutex<Option<Instant>>,
+    rejected: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    #[cfg(windows)]
+    refresh: fn(&std::path::Path) -> Result<String>,
 }
 
 impl Signer for Account {
     fn headers(&self) -> Vec<(&'static str, String)> {
         let s = self.session.lock().unwrap();
         signed_headers(&s, self.yt.now())
+    }
+
+    #[cfg(windows)]
+    fn read(&self, yt: &InnerTube, endpoint: &str, body: Value) -> Result<Value> {
+        let used = self.session.lock().unwrap().clone();
+        let r = call(yt, signed_headers(&used, yt.now()), endpoint, body);
+        let rejected = match &r {
+            Err(Error::Http(401 | 403)) => true,
+            Ok(v) => logged_in(v) == Some(false),
+            _ => false,
+        };
+        // An answer from before a renewal says nothing about the cookies of now.
+        if used.browser
+            && rejected
+            && self.session.lock().unwrap().cookies == used.cookies
+            && let Some(tell) = self.rejected.get()
+        {
+            tell();
+        }
+        r
     }
 }
 
@@ -145,9 +174,27 @@ fn nonce() -> String {
 }
 
 impl Account {
-    pub fn open(yt: Arc<InnerTube>, file: PathBuf) -> Account {
-        let session = Mutex::new(read_json(&file));
-        Account { yt, file, session }
+    pub fn open(yt: Arc<InnerTube>, file: PathBuf, data: PathBuf) -> Account {
+        let stored: Value = read_json(&file);
+        #[cfg(windows)]
+        let stored = match stored.get("dpapi") {
+            Some(bytes) => serde_json::from_value::<Vec<u8>>(bytes.clone())
+                .ok()
+                .and_then(|b| os::unseal(&b).ok())
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default(),
+            None => stored,
+        };
+        Account {
+            yt,
+            file,
+            data,
+            session: Mutex::new(serde_json::from_value(stored).unwrap_or_default()),
+            changes: Mutex::default(),
+            rejected: OnceLock::new(),
+            #[cfg(windows)]
+            refresh: |data| crate::signin::ask(data, true),
+        }
     }
 
     pub fn signed_in(&self) -> bool {
@@ -182,14 +229,65 @@ impl Account {
         s.handle = p.handle.clone();
         s.auth_user = p.index;
         s.saved_at = self.yt.now();
-        write_json(&self.file, &s)?;
+        #[cfg(windows)]
+        let stored = json!({"dpapi": os::seal(&serde_json::to_vec(&s).map_err(std::io::Error::other)?)?});
+        #[cfg(not(windows))]
+        let stored = &s;
+        write_json(&self.file, &stored)?;
         *self.session.lock().unwrap() = s;
         Ok(())
     }
 
-    /// Takes pasted cookies once YouTube accepted them; until then the old session stays.
+    /// `tell` runs when YouTube rejects a read of a session that `renew` may bring back. The read does not wait for it.
+    pub fn when_rejected(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.rejected.set(Box::new(tell));
+    }
+
+    /// Asks the hidden browser for new cookies of the same account; `true` when there are. Takes up to 20 seconds.
+    #[cfg(windows)]
+    pub fn renew(&self) -> bool {
+        // Somebody signs in or out, or another renewal runs.
+        let Ok(mut last) = self.changes.try_lock() else { return false };
+        let Ok(old) = self.signed() else { return false };
+        if !old.browser || old.handle.is_empty() || last.is_some_and(|t| t.elapsed().as_secs() < 300) {
+            return false;
+        }
+        *last = Some(Instant::now());
+        let Ok(line) = (self.refresh)(&self.data) else { return false };
+        let fresh = Session { cookies: parse_cookies(&line), ..old.clone() };
+        if !can_sign(&fresh.cookies) || fresh.cookies == old.cookies {
+            return false;
+        }
+        self.who(&fresh).is_ok_and(|p| p.handle == old.handle && self.keep(fresh, &p).is_ok())
+    }
+
+    /// For a change that somebody asked for: it does not wait for a renewal, but ends it.
+    fn change(&self) -> MutexGuard<'_, Option<Instant>> {
+        #[cfg(windows)]
+        crate::signin::stop_renewal();
+        self.changes.lock().unwrap()
+    }
+
+    pub fn sign_in_window(&self) -> Result<()> {
+        let mut last = self.change();
+        let result = os::sign_in(Site::YouTube, &self.data).and_then(|line| self.accept(&line, cfg!(windows)));
+        // Without an account in it, the browser's profile is of no use.
+        #[cfg(windows)]
+        if result.is_err() {
+            os::forget(Site::YouTube, &self.data);
+        }
+        result?;
+        *last = None;
+        Ok(())
+    }
+
     pub fn sign_in(&self, pasted: &str) -> Result<Profile> {
-        let s = Session { cookies: parse_cookies(pasted), ..Session::default() };
+        let _guard = self.change();
+        self.accept(pasted, false)
+    }
+
+    fn accept(&self, pasted: &str, browser: bool) -> Result<Profile> {
+        let s = Session { cookies: parse_cookies(pasted), browser, ..Session::default() };
         if !can_sign(&s.cookies) {
             return Err(Error::Refused(
                 "No SAPISID cookie found. Paste the full Cookie value copied from a signed-in music.youtube.com tab."
@@ -202,8 +300,12 @@ impl Account {
     }
 
     pub fn sign_out(&self) -> Result<()> {
+        let _guard = self.change();
         write_json(&self.file, &Session::default())?;
         *self.session.lock().unwrap() = Session::default();
+        if !os::forget(Site::YouTube, &self.data) {
+            return Err(Error::Refused("Signed out, but the YouTube browser profile could not be deleted.".into()));
+        }
         Ok(())
     }
 
@@ -227,6 +329,7 @@ impl Account {
     }
 
     pub fn switch(&self, index: u32) -> Result<Profile> {
+        let _guard = self.change();
         let s = Session { auth_user: index, ..self.signed()? };
         let p = self.who(&s)?;
         self.keep(s, &p)?;
@@ -235,7 +338,7 @@ impl Account {
 
     fn history(&self) -> Result<Value> {
         self.signed()?;
-        call(&self.yt, self.headers(), "browse", json!({"browseId": "FEmusic_history"}))
+        self.read(&self.yt, "browse", json!({"browseId": "FEmusic_history"}))
     }
 
     pub fn status(&self) -> Result<Status> {
@@ -252,7 +355,11 @@ impl Account {
     /// Asks for something that only an account may.
     fn ask(&self, endpoint: &str, body: Value) -> Result<Value> {
         self.signed()?;
-        match call(&self.yt, self.headers(), endpoint, body) {
+        let result = match endpoint {
+            "next" | "playlist/get_add_to_playlist" => self.read(&self.yt, endpoint, body),
+            _ => call(&self.yt, self.headers(), endpoint, body),
+        };
+        match result {
             Err(Error::Http(401 | 403)) => Err(Error::SessionRejected),
             // An old session is answered as a stranger instead of refused.
             Ok(v) if logged_in(&v) == Some(false) => Err(Error::SessionRejected),
@@ -358,6 +465,9 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
     use super::*;
     use crate::{
         net::{Http, Origins},
@@ -366,7 +476,7 @@ mod tests {
 
     fn account(s: &TestServer, dir: &tempfile::TempDir) -> Account {
         let yt = InnerTube::new(Http::new(None).unwrap(), Origins::all(&s.base));
-        Account::open(Arc::new(yt), dir.path().join("session.json"))
+        Account::open(Arc::new(yt), dir.path().join("session.json"), dir.path().into())
     }
     fn accepts(who: &'static str) -> impl Fn(&Req) -> Resp {
         move |r| {
@@ -425,7 +535,104 @@ mod tests {
         a.sign_in("SAPISID=good").unwrap();
         assert!(matches!(a.sign_in("SAPISID=stale"), Err(Error::SessionRejected)));
         assert!(a.headers().iter().any(|(_, v)| v.contains("SAPISID=good")));
-        assert!(std::fs::read_to_string(d.path().join("session.json")).unwrap().contains("good"));
+        assert!(account(&s, &d).headers().iter().any(|(_, v)| v.contains("SAPISID=good")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_rejected_read_answers_at_once_and_one_renewal_follows() {
+        let s = TestServer::start(|r| {
+            if r.path.contains("/account_menu") {
+                Resp::json(&fixture("account-menu-premium", ""))
+            } else if r.headers["cookie"] == "SAPISID=fresh" {
+                Resp::json(&json!({}))
+            } else {
+                Resp::new(401, "")
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let a = account(&s, &d);
+        a.accept("SAPISID=old", true).unwrap();
+        a.switch(1).unwrap();
+        assert!(!std::fs::read_to_string(&a.file).unwrap().contains("SAPISID"));
+        let mut a = account(&s, &d);
+        a.refresh = |_| Ok("SAPISID=fresh".into());
+        let told = Arc::new(AtomicUsize::new(0));
+        let t = told.clone();
+        a.when_rejected(move || {
+            t.fetch_add(1, Relaxed);
+        });
+        let a = Arc::new(a);
+        let catalog = crate::catalog::Catalog::new(a.yt.clone(), a.clone());
+        assert!(!a.status().unwrap().session_valid);
+        assert!(matches!(catalog.library(crate::catalog::LibraryList::Playlists), Err(Error::SessionRejected)));
+        assert_eq!(told.load(Relaxed), 2);
+        assert!(a.renew() && !a.renew());
+        assert!(a.status().unwrap().session_valid);
+        catalog.library(crate::catalog::LibraryList::Playlists).unwrap();
+        assert_eq!((told.load(Relaxed), s.count("/account_menu")), (2, 3));
+        let again = account(&s, &d);
+        assert_eq!(again.profile().unwrap().index, 1);
+        assert!(again.status().unwrap().session_valid);
+        let folder = d.path().join(crate::signin::FOLDER);
+        std::fs::create_dir(&folder).unwrap();
+        again.sign_out().unwrap();
+        assert!(!folder.exists() && !account(&s, &d).signed_in());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_and_renewals_do_not_wait_for_an_open_sign_in_window() {
+        let s = TestServer::start(|r| if r.path.contains("/browse") { Resp::new(403, "") } else { accepts("good")(r) });
+        let d = tempfile::tempdir().unwrap();
+        let mut a = account(&s, &d);
+        a.accept("SAPISID=good", true).unwrap();
+        a.refresh = |_| panic!("unexpected browser refresh");
+        // `sign_in_window` holds it for as long as the window is open.
+        let _open = a.changes.lock().unwrap();
+        assert!(!a.status().unwrap().session_valid);
+        assert!(!a.renew());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pasted_and_legacy_sessions_never_import_a_browser_account() {
+        let s = TestServer::start(|r| if r.path.contains("/browse") { Resp::new(403, "") } else { accepts("good")(r) });
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("session.json");
+        write_json(&file, &json!({"cookies":{"SAPISID":"good"},"handle":"@testaccount"})).unwrap();
+        let mut a = account(&s, &d);
+        a.refresh = |_| panic!("unexpected browser refresh");
+        a.when_rejected(|| panic!("nothing to renew"));
+        assert!(!a.status().unwrap().session_valid && !a.renew());
+        a.sign_in("SAPISID=good").unwrap();
+        assert!(!a.status().unwrap().session_valid && !a.renew());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_different_browser_account_cannot_replace_the_saved_one() {
+        let s = TestServer::start(|r| {
+            if r.path.contains("/account_menu") {
+                let mut who = fixture("account-menu-premium", "");
+                if r.headers["cookie"] == "SAPISID=other" {
+                    who["actions"][0]["openPopupAction"]["popup"]["multiPageMenuRenderer"]["header"]["activeAccountHeaderRenderer"]
+                        ["channelHandle"] = json!({"simpleText":"@other"});
+                }
+                Resp::json(&who)
+            } else {
+                Resp::json(
+                    &json!({"responseContext":{"serviceTrackingParams":[{"params":[{"key":"logged_in","value":"0"}]}]}}),
+                )
+            }
+        });
+        let d = tempfile::tempdir().unwrap();
+        let mut a = account(&s, &d);
+        a.accept("SAPISID=old", true).unwrap();
+        a.refresh = |_| Ok("SAPISID=other".into());
+        assert!(!a.renew() && !a.renew());
+        assert_eq!(s.count("/account_menu"), 2);
+        assert_eq!(account(&s, &d).signed().unwrap().cookies["SAPISID"], "old");
     }
 
     #[test]
