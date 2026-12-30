@@ -25,7 +25,7 @@ body:
     attributes:
       label: Nadavoria and Windows version
       description: Nadavoria's is in Settings → About.
-      placeholder: Nadavoria 0.8.0, Windows 11 24H2
+      placeholder: Nadavoria 0.9.0, Windows 11 24H2
     validations:
       required: true
   - type: textarea
