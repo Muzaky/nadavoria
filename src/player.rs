@@ -280,6 +280,11 @@ impl Player {
         }
     }
 
+    /// Whether loud songs are turned down to the loudness of the others.
+    pub fn set_even_volume(&self, on: bool) {
+        self.engine.send(Cmd::Even(on));
+    }
+
     /// Whether what is not music in a song's video is left out.
     pub fn set_skip(&self, on: bool) {
         let mut i = self.lock();

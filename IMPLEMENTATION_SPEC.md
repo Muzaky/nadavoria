@@ -157,6 +157,11 @@ Never parse the duration from the last column; it holds the play count.
 5. Never select itag 139 (HE-AAC, `mp4a.40.5`) — the app's decoder does not handle it.
 6. Audio-track selection: prefer the original track (`audioTrack.id` language prefix before `.`).
    Avoid audio descriptions unless explicitly requested.
+7. Keep the `loudnessDb` of the entry that was picked: how much louder than −14 LUFS the whole song is, less than 0 when
+   quieter. Both clients send it (8 songs from −25 to −3.5 LUFS on 2026-12-30, all within 0.1 dB of what ffmpeg's
+   `ebur128` measures); yt-dlp's answer has none. With "Even volume" on, the decode thread scales each song by
+   `10^(-loudnessDb / 20)`, at most 14 dB down and never up, before two songs are mixed. The value is kept in the cache's
+   `index.json`; a file without one, and a live stream, play as they are.
 
 ### 3.6 Visitor lifecycle
 

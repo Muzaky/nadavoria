@@ -56,6 +56,7 @@ pub fn start(paths: Paths) -> Result<()> {
         Box::new(ui::player_changed),
     );
     player.set_blend(settings.blend);
+    player.set_even_volume(settings.even_volume);
     player.set_skip(settings.skip);
     player.set_equalizer(settings.equalizer);
     if let Some(note) = proxy_note.map(String::from).or(cache_note) {

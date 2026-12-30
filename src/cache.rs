@@ -65,6 +65,7 @@ pub struct TrackFile {
     container: Container,
     size: u64,
     duration_ms: u64,
+    loudness: Option<f32>,
     file: File,
     /// The unfinished file, deleted with this unless it completed.
     part: PathBuf,
@@ -93,6 +94,7 @@ impl TrackFile {
             container: e.container,
             size: e.size,
             duration_ms: e.duration_ms,
+            loudness: e.loudness,
             file,
             part: PathBuf::new(),
             state: Mutex::new(state),
@@ -111,6 +113,7 @@ impl TrackFile {
             container: s.container,
             size: s.size,
             duration_ms: s.duration_ms,
+            loudness: s.loudness,
             file,
             part,
             state: Mutex::new(state),
@@ -121,8 +124,14 @@ impl TrackFile {
 
     #[cfg(test)]
     pub fn finished(path: &Path, container: Container, duration_ms: u64) -> Arc<TrackFile> {
+        TrackFile::as_loud_as(path, container, duration_ms, None)
+    }
+
+    #[cfg(test)]
+    pub fn as_loud_as(path: &Path, container: Container, duration_ms: u64, loudness: Option<f32>) -> Arc<TrackFile> {
         let size = fs::metadata(path).unwrap().len();
-        let e = Entry { track: Track::default(), size, pinned: false, last_played: 0, container, duration_ms };
+        let e =
+            Entry { track: Track::default(), size, pinned: false, last_played: 0, container, duration_ms, loudness };
         Arc::new(TrackFile::on_disk(&e, path).unwrap())
     }
 
@@ -152,6 +161,12 @@ impl TrackFile {
     /// 0 when unknown.
     pub fn duration_ms(&self) -> u64 {
         self.duration_ms
+    }
+
+    /// What to scale it by to be as loud as other music. A quiet song stays as it is: louder, its peaks would clip.
+    pub fn gain(&self) -> f32 {
+        // Nothing is much more than 14 dB louder, so more is a mistake and would only silence the song.
+        10f32.powf(-self.loudness.unwrap_or(0.0).clamp(0.0, 14.0) / 20.0)
     }
 
     /// Says which parts are jumped over from now on: apart from each other, and in order.
@@ -280,6 +295,9 @@ pub struct Entry {
     pub last_played: u64,
     pub container: Container,
     pub duration_ms: u64,
+    /// As YouTube told it. Not known of files that were here before it was kept, nor of those yt-dlp found.
+    #[serde(default)]
+    pub loudness: Option<f32>,
 }
 
 struct Active {
@@ -347,6 +365,7 @@ impl Cache {
                 last_played: 0,
                 container,
                 duration_ms: 0,
+                loudness: None,
             });
             if entries[&id].size == size && entries[&id].container == container {
                 found.push(id);
@@ -483,6 +502,7 @@ impl Cache {
                 last_played: self.tick(),
                 container: f.container,
                 duration_ms: f.duration_ms,
+                loudness: f.loudness,
             };
             index.entries.insert(id.into(), e);
         }
@@ -930,6 +950,23 @@ mod tests {
         let c = Cache::open(x.d.path(), 1 << 40).unwrap();
         assert!(all(&c.track(&t("aaaaaaaaaaa"), &r).unwrap()).unwrap() == data);
         assert!(c.track(&t("bbbbbbbbbbb"), &r).is_err());
+    }
+
+    #[test]
+    fn a_files_loudness_is_kept_with_it() {
+        let x = rig(&noise(1000), |_| None);
+        let near = |f: &TrackFile, gain: f32| assert!((f.gain() - gain).abs() < 0.001, "{}", f.gain());
+        near(&x.c.download(&t("aaaaaaaaaaa"), &x.r).unwrap(), 0.5);
+        wait_for("download", || x.c.entries().len() == 1);
+        let again = || Cache::open(x.d.path(), 1 << 40).unwrap().track(&t("aaaaaaaaaaa"), &x.r).unwrap();
+        near(&again(), 0.5);
+        // As older versions wrote it.
+        let p = x.d.path().join("index.json");
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        v["aaaaaaaaaaa"].as_object_mut().unwrap().remove("loudness").unwrap();
+        std::fs::write(&p, v.to_string()).unwrap();
+        near(&again(), 1.0);
+        assert_eq!(x.s.count("/player"), 1);
     }
 
     #[test]

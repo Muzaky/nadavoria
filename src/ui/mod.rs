@@ -845,6 +845,10 @@ impl Ui {
             ui.change(|s| s.blend = on);
             ui.app.player.set_blend(on);
         });
+        on!(on_set_even_volume, |ui, on| {
+            ui.change(|s| s.even_volume = on);
+            ui.app.player.set_even_volume(on);
+        });
         on!(on_set_skip, |ui, on| {
             ui.change(|s| s.skip = on);
             ui.app.player.set_skip(on);
@@ -2128,6 +2132,7 @@ impl Ui {
         p.set_close_to_tray(s.close_to_tray);
         p.set_endless(s.endless);
         p.set_blend(s.blend);
+        p.set_even_volume(s.even_volume);
         p.set_skip(s.skip);
         p.set_shows(s.shows as i32);
         p.set_discord(s.discord);

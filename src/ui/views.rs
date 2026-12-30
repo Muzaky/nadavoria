@@ -862,7 +862,7 @@ mod tests {
     fn entry(id: &str, pinned: bool) -> Entry {
         let track = Track { video_id: id.into(), ..Track::default() };
         let container = crate::formats::Container::WebM;
-        Entry { track, size: 1, pinned, last_played: 0, container, duration_ms: 0 }
+        Entry { track, size: 1, pinned, last_played: 0, container, duration_ms: 0, loudness: None }
     }
 
     #[test]

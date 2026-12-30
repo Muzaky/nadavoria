@@ -126,6 +126,8 @@ pub struct Settings {
     pub endless: bool,
     /// One song goes over into the next, on the beat where it can.
     pub blend: bool,
+    /// Loud songs are turned down to the loudness of the others.
+    pub even_volume: bool,
     /// What is not music in a song's video is left out.
     pub skip: bool,
     /// On a phone, downloads wait for a network that costs nothing.
@@ -172,6 +174,7 @@ impl Default for Settings {
             shows: Shows::Both,
             endless: true,
             blend: false,
+            even_volume: true,
             skip: true,
             wifi_only: true,
             discord: false,

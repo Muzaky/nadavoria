@@ -147,6 +147,8 @@ pub fn read(json: &[u8]) -> Result<(Picked, u64)> {
         bitrate: (number("abr") * 1000.0) as u32,
         size: v["filesize"].as_u64().filter(|s| *s > 0),
         duration_ms: (number("duration") * 1000.0) as u64,
+        // It does not say.
+        loudness: None,
     };
     Ok((picked, number("available_at") as u64))
 }

@@ -38,6 +38,8 @@ pub struct Picked {
     pub bitrate: u32,
     pub size: Option<u64>,
     pub duration_ms: u64,
+    /// How much louder than YouTube plays music, in dB; less than 0 when quieter.
+    pub loudness: Option<f32>,
 }
 
 /// YouTube writes 64-bit numbers as strings.
@@ -110,6 +112,7 @@ pub fn pick_audio(answer: &Value, q: Quality) -> Option<Picked> {
         bitrate: number(&f["bitrate"]) as u32,
         size: Some(number(&f["contentLength"])).filter(|s| *s > 0),
         duration_ms: if duration > 0 { duration } else { length_ms },
+        loudness: f["loudnessDb"].as_f64().map(|db| db as f32),
     })
 }
 
@@ -135,6 +138,17 @@ mod tests {
         assert!((200_000..=200_001).contains(&p.duration_ms));
         assert!(p.url.starts_with("https://m.test/videoplayback"));
         assert_eq!(pick_audio(&v, Quality::DataSaver).unwrap().itag, 249);
+    }
+
+    #[test]
+    fn the_loudness_of_the_format_it_picked() {
+        let mut v = load("visionos-player");
+        assert_eq!(pick_audio(&v, Quality::Best).unwrap().loudness, None);
+        for f in v["streamingData"]["adaptiveFormats"].as_array_mut().unwrap() {
+            f["loudnessDb"] = (if f["itag"] == 251 { 4.5 } else { -3.0 }).into();
+        }
+        assert_eq!(pick_audio(&v, Quality::Best).unwrap().loudness, Some(4.5));
+        assert_eq!(pick_audio(&v, Quality::DataSaver).unwrap().loudness, Some(-3.0));
     }
 
     #[test]

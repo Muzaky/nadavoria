@@ -136,6 +136,8 @@ pub enum Cmd {
     /// Whether to tell what is heard, for a room.
     Tell(bool),
     Equalizer(Gains),
+    /// Whether loud songs are turned down.
+    Even(bool),
     Stop,
 }
 
@@ -299,6 +301,7 @@ impl Engine {
                 playing: false,
                 buffering: false,
                 tell: false,
+                even: Arc::default(),
                 ids: 0,
             }
             .run(from)
@@ -367,6 +370,7 @@ struct State {
     playing: bool,
     buffering: bool,
     tell: bool,
+    even: Arc<AtomicBool>,
     ids: u64,
 }
 
@@ -451,6 +455,7 @@ impl State {
                 bytes[..6].copy_from_slice(&gains.map(|db| db as u8));
                 self.shared.bands.store(u64::from_ne_bytes(bytes), Relaxed);
             }
+            Cmd::Even(on) => self.even.store(on, Relaxed),
             Cmd::Stop => {
                 (self.session, self.next, self.playing) = (None, None, false);
                 self.buffer(false);
@@ -485,6 +490,7 @@ impl State {
             track: track.clone(),
             line: line.clone(),
             cancel: cancel.clone(),
+            even: self.even.clone(),
             to: self.to.clone(),
         };
         let spawned = std::thread::Builder::new().name("decode".into()).spawn(move || work.run(at));
@@ -627,9 +633,46 @@ type Coming = (u64, Arc<TrackFile>, Blend);
 /// How long a song that came in at another speed takes to its own, in seconds.
 const EASE: f64 = 8.0;
 
+/// Turns one song down while `even` says so. A change takes some 10 ms, so that nobody hears a click.
+struct Level {
+    even: Arc<AtomicBool>,
+    gain: f32,
+    now: f32,
+    pace: f32,
+}
+
+impl Level {
+    fn new(rate: u32, gain: f32, even: Arc<AtomicBool>) -> Level {
+        let mut l = Level { even, gain, now: 1.0, pace: 1.0 - (-100.0 / rate as f32).exp() };
+        l.now = l.wanted();
+        l
+    }
+
+    fn wanted(&self) -> f32 {
+        if self.even.load(Relaxed) { self.gain } else { 1.0 }
+    }
+
+    fn turn(&mut self, sound: &mut [f32]) {
+        let to = self.wanted();
+        if self.now == 1.0 && to == 1.0 {
+            return;
+        }
+        for f in sound.as_chunks_mut::<2>().0 {
+            if self.now != to {
+                self.now += (to - self.now) * self.pace;
+                if (self.now - to).abs() < 1e-4 {
+                    self.now = to;
+                }
+            }
+            *f = f.map(|x| x * self.now);
+        }
+    }
+}
+
 /// A song on its way into the ring, at the ring's rate.
 struct Voice {
     decoder: Decoder,
+    level: Level,
     turn: Option<Rate>,
     stretch: Option<Stretch>,
     raw: Vec<f32>,
@@ -640,8 +683,8 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(decoder: Decoder, turn: Option<Rate>) -> Voice {
-        Voice { decoder, turn, stretch: None, raw: vec![], ready: vec![], used: 0, over: false }
+    fn new(decoder: Decoder, turn: Option<Rate>, level: Level) -> Voice {
+        Voice { decoder, level, turn, stretch: None, raw: vec![], ready: vec![], used: 0, over: false }
     }
 
     fn left(&self) -> &[f32] {
@@ -659,6 +702,7 @@ impl Voice {
             if self.over {
                 self.ready.clear();
             }
+            self.level.turn(&mut self.ready);
             if let Some(t) = &mut self.turn {
                 std::mem::swap(&mut self.raw, &mut self.ready);
                 self.ready.clear();
@@ -753,6 +797,7 @@ struct Work {
     track: Sound,
     line: Arc<(Mutex<Line>, Condvar)>,
     cancel: Arc<AtomicBool>,
+    even: Arc<AtomicBool>,
     to: Sender<Msg>,
 }
 
@@ -777,7 +822,8 @@ impl Work {
         let rate = decoder.rate();
         let (mut ring, consumer) = rtrb::RingBuffer::new(rate as usize * RING_MS / 1000 * 2);
         let _ = self.to.send(Msg::Ready(self.id, rate, consumer, at));
-        let mut voice = Voice::new(decoder, None);
+        let level = self.level(rate);
+        let mut voice = Voice::new(decoder, None, level);
         // Where in the song the frame `first` is.
         let (mut base, mut first) = (at.as_secs_f64(), 0);
         // Where in it the listener came in.
@@ -824,9 +870,16 @@ impl Work {
             }
             let (decoder, at) = self.follow()?;
             let turn = (decoder.rate() != rate).then(|| Rate::new(decoder.rate(), rate));
-            voice = Voice::new(decoder, turn);
+            // From where the last one was: songs that belong together may have no silence between them.
+            let level = Level { now: voice.level.now, ..self.level(decoder.rate()) };
+            voice = Voice::new(decoder, turn, level);
             (base, first, from) = (at, self.line.0.lock().unwrap().written, at);
         }
+    }
+
+    /// For the song that `track` is by now.
+    fn level(&self, rate: u32) -> Level {
+        Level::new(rate, self.track.file().map_or(1.0, |f| f.gain()), self.even.clone())
     }
 
     /// Whether a part that is not music begins within the coming `frames`, or has begun: after how many, how the
@@ -897,7 +950,9 @@ impl Work {
         (self.generation, self.track) = (generation, track);
         let ease = Ease { speed: how.speed, hold: how.long * rate as f64, over: EASE * rate as f64 };
         let turn = (d.rate() != rate).then(|| Rate::new(d.rate(), rate));
-        let mut new = Voice { stretch: (how.speed != 1.0).then(|| Stretch::new(rate, ease)), ..Voice::new(d, turn) };
+        let level = self.level(d.rate());
+        let stretch = (how.speed != 1.0).then(|| Stretch::new(rate, ease));
+        let mut new = Voice { stretch, ..Voice::new(d, turn, level) };
         let (mut out, mut into) = (vec![], vec![]);
         let mut desk = Desk::new(rate, frames, (how.turn * rate as f64) as usize);
         let mut done = 0;
@@ -1303,6 +1358,58 @@ mod tests {
         wait_for("the end", || r.ended() == 1);
         near(r.heard() / 48000.0, 24.0, 0.1);
         assert_eq!(*r.card.rates.lock().unwrap(), [48000]);
+    }
+
+    /// The tone, said to be so many dB too loud.
+    fn loud_tone(db: f32) -> Arc<TrackFile> {
+        let p = format!("{}/TESTDATA/tone.webm", env!("CARGO_MANIFEST_DIR"));
+        TrackFile::as_loud_as(Path::new(&p), Container::WebM, 12000, Some(db))
+    }
+
+    /// The loudest sample from second `from` to `to` of what was heard.
+    fn peak(r: &Rig, from: f64, to: f64) -> f32 {
+        let at = |s: f64| (s * 96000.0) as usize;
+        r.card.heard.lock().unwrap()[at(from)..at(to)].iter().fold(0f32, |m, s| m.max(s.abs()))
+    }
+
+    #[test]
+    fn loud_songs_are_turned_down_and_no_others() {
+        for (db, even, less) in [(6.02, true, 0.5), (6.02, false, 1.0), (-9.0, true, 1.0), (60.0, true, 0.2)] {
+            let r = rig();
+            r.e.send(Cmd::Even(even));
+            r.load(1, &tone("webm"), 0.0, true);
+            r.e.send(Cmd::Next(Some((2, loud_tone(db)))));
+            wait_for("the end", || r.ended() == 1);
+            near((peak(&r, 13.0, 23.0) / peak(&r, 1.0, 11.0)).into(), less, 0.01);
+        }
+    }
+
+    #[test]
+    fn in_a_blend_each_song_keeps_its_own_level() {
+        let r = rig();
+        r.e.send(Cmd::Even(true));
+        r.load(1, &loud_tone(12.04), 0.0, true);
+        r.e.send(Cmd::Next(Some((2, loud_tone(6.02)))));
+        r.e.send(Cmd::Blend(2, Blend { out: 8.0, into: 1.0, long: 2.0, turn: 2.0, speed: 1.0 }));
+        wait_for("the end", || r.ended() == 1);
+        near((peak(&r, 11.0, 18.0) / peak(&r, 1.0, 7.0)).into(), 2.0, 0.05);
+        assert!(peak(&r, 8.0, 10.0) < peak(&r, 11.0, 18.0) * 1.5);
+    }
+
+    #[test]
+    fn the_level_changes_without_a_click() {
+        let even = Arc::new(AtomicBool::new(false));
+        let mut l = Level::new(48000, 0.25, even.clone());
+        let mut before = vec![1.0; 960];
+        l.turn(&mut before);
+        assert_eq!(before, [1.0; 960]);
+        for (on, end) in [(true, 0.25), (false, 1.0)] {
+            even.store(on, Relaxed);
+            let mut s = vec![1.0; 96000 / 5];
+            l.turn(&mut s);
+            assert!(s.windows(3).all(|w| (w[2] - w[0]).abs() < 0.002), "a step");
+            assert_eq!((s[s.len() - 1], s[0] == s[1]), (end, true));
+        }
     }
 
     #[test]

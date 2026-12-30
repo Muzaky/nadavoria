@@ -137,6 +137,7 @@ export global Prefs {
     in property <bool> close-to-tray;
     in property <bool> endless;
     in property <bool> blend;
+    in property <bool> even-volume;
     in property <bool> skip;
     in property <bool> discord;
     // The short status there is the app, not the song.
@@ -382,6 +383,7 @@ export global Backend {
     callback set-close-to-tray(bool);
     callback set-endless(bool);
     callback set-blend(bool);
+    callback set-even-volume(bool);
     callback set-skip(bool);
     callback set-discord(bool);
     callback set-discord-names-app(bool);

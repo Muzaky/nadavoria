@@ -407,6 +407,12 @@ component SettingsPage inherits Flickable {
                 clicked => { Backend.set-blend(!Prefs.blend); }
             }
             Toggle {
+                text: "Even volume";
+                note: "Loud songs play quieter, so you need not reach for the volume.";
+                on: Prefs.even-volume;
+                clicked => { Backend.set-even-volume(!Prefs.even-volume); }
+            }
+            Toggle {
                 text: "Songs instead of music videos";
                 note: "A video without a song of its own skips talking, scenes and silence. Uses SponsorBlock data.";
                 on: Prefs.skip;

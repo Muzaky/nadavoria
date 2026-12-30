@@ -46,6 +46,7 @@ pub struct Stream {
     pub bitrate: u32,
     pub size: u64,
     pub duration_ms: u64,
+    pub loudness: Option<f32>,
     pub expires_at: u64,
     pub client: &'static str,
     /// What it was picked with, so that a new URL is of the same file.
@@ -249,6 +250,7 @@ impl Resolver {
             bitrate: p.bitrate,
             size,
             duration_ms: p.duration_ms,
+            loudness: p.loudness,
             expires_at,
             client,
             quality,

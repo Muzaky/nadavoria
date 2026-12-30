@@ -152,7 +152,7 @@ pub fn playable(r: &Req, size: usize, itag: u32) -> serde_json::Value {
         "videoDetails": {"videoId": id, "lengthSeconds": "12"},
         "streamingData": {"adaptiveFormats": [{
             "itag": itag, "mimeType": mime, "bitrate": 100000, "contentLength": size.to_string(),
-            "approxDurationMs": "12000", "audioChannels": 2,
+            "approxDurationMs": "12000", "audioChannels": 2, "loudnessDb": 6.02,
             "url": format!("http://{}/videoplayback?id={id}&itag={itag}&expire=4000000000", r.headers["host"]),
         }]}
     })
