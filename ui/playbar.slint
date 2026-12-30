@@ -232,7 +232,7 @@ export component PlayBar inherits Rectangle {
                 key: "T";
                 on: Sleep.kind != 0;
                 enabled: Now.any || Sleep.kind != 0;
-                size: 14px;
+                size: Theme.pixel ? 16px : 14px;
                 clicked => { root.sleep(); }
             }
         }

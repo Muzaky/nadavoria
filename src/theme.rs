@@ -406,4 +406,36 @@ mod tests {
         assert_eq!(load(&folder, "gone").1.len(), 1, "a missing file is told");
         assert_eq!(load(&folder, BUILT_IN), (Theme::default(), vec![]));
     }
+
+    /// The runs of characters that a font has a glyph for: its first table, of format 4.
+    fn runs(font: &[u8]) -> Vec<(u16, u16)> {
+        let word = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]);
+        let long = |at: usize| (word(at) as usize) << 16 | word(at + 2) as usize;
+        let tables = (0..word(4) as usize).map(|i| 12 + i * 16);
+        let cmap = tables.into_iter().find(|&t| &font[t..t + 4] == b"cmap").map(|t| long(t + 8)).unwrap();
+        let table = cmap + long(cmap + 8);
+        assert_eq!(word(table), 4);
+        let twice = word(table + 6) as usize;
+        let (ends, starts) = (table + 14, table + 16 + twice);
+        (0..twice).step_by(2).map(|i| (word(starts + i), word(ends + i))).collect()
+    }
+
+    #[test]
+    fn the_pixel_font_has_every_icon() {
+        let runs = runs(include_bytes!("../assets/pixel/pixel.ttf"));
+        let mut seen = 0;
+        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/ui")).unwrap() {
+            let path = f.unwrap().path();
+            if path.extension().is_none_or(|e| e != "slint") {
+                continue;
+            }
+            for icon in std::fs::read_to_string(&path).unwrap().split("\\u{").skip(1) {
+                let code = u16::from_str_radix(icon.split('}').next().unwrap(), 16).unwrap();
+                let drawn = runs.iter().any(|&(start, end)| (start..=end).contains(&code));
+                assert!(drawn, "draw {code:X} of {} in assets/pixel/draw.py", path.display());
+                seen += 1;
+            }
+        }
+        assert!(seen > 30, "{seen}");
+    }
 }
