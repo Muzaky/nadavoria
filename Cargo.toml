@@ -17,10 +17,14 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1_smol = "1"
 getrandom = "0.4"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 lindera = { version = "7.4.3", default-features = false, features = ["mmap"] }
 # These are in the app already, for the window and the dictionary.
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+# As Slint has them: the words in the picture of a recap.
+parley = "0.12"
+skrifa = "0.44"
+lights = { path = "lights" }
 svgtypes = "0.16"
 flate2 = "1"
 # A room of "Listen with friends"; TLS is ureq's.
@@ -39,7 +43,7 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 souvlaki = "0.9"
 raw-window-handle = "0.6"
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_HiDpi"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_Security_Cryptography", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Time", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_HiDpi"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # In the app already, under rustls; for checksums.
@@ -49,9 +53,11 @@ ring = "0.17"
 slint = { version = "1.19.1", default-features = false, features = ["backend-android-activity-06"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 jni = "0.22"
+# In the app already; for the clock of where the phone is.
+libc = "0.2"
 
 [workspace]
-members = ["android/app"]
+members = ["android/app", "lights"]
 default-members = ["."]
 exclude = ["android/slint-backend", "pipe"]
 
@@ -65,16 +71,22 @@ winresource = "0.1"
 [dev-dependencies]
 tiny_http = "0.12"
 tempfile = "3"
+# Without LTO: with it, the last step goes by the "s" of this crate and makes no vector instructions for any of them, so
+# that all that draws takes up to four times as long. The exe is 2 MB larger for it.
 [profile.release]
 opt-level = "s"
-lto = "fat"
+lto = "off"
 codegen-units = 1
 panic = "abort"
 strip = true
 [profile.dev.package."*"]
 opt-level = 2
+[profile.dev.package.lights]
+opt-level = 2
 # Draws every frame, so speed counts there for more than size.
 [profile.release.package.i-slint-renderer-software]
+opt-level = 3
+[profile.release.package.lights]
 opt-level = 3
 [profile.release.package.tiny-skia]
 opt-level = 3

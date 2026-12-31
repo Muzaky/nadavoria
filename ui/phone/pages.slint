@@ -2,7 +2,8 @@
 // and sections. What Settings and the lyrics show lives elsewhere.
 import { Theme } from "../theme.slint";
 import { Mark } from "../controls.slint";
-import { Backend, Nav, Now, Page, Phase, Phone, Prefs, Together } from "../state.slint";
+import { Backend, Nav, Now, Page, Phase, Phone, Prefs, Recap, Together } from "../state.slint";
+import { MonthCard } from "../recap.slint";
 import { Glyph, Sign } from "icons.slint";
 import { Art, Choose, Drag, Edge, Pill, Round, RowView } from "rows.slint";
 
@@ -309,7 +310,7 @@ export component PagesView inherits Rectangle {
         content-y <=> Page.scroll;
         // What a header takes, and so where the rows begin.
         property <length> begins: Page.nav == Nav.home ? titles.preferred-height + 4px
-            : root.mine ? titles.preferred-height + 4px
+            : root.mine || Page.nav == Nav.recaps ? titles.preferred-height + 4px
             : Page.nav == Nav.page ? cover-head.height + 8px
             : Page.nav == Nav.search ? 4px : 0px;
         // The backend counts two cards beside each other at the least here; narrow phones make them smaller.
@@ -346,10 +347,10 @@ export component PagesView inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: self.preferred-height;
-                visible: Page.nav == Nav.home || root.mine;
+                visible: Page.nav == Nav.home || Page.nav == Nav.recaps || root.mine;
                 padding-top: 16px;
                 Text {
-                    text: Page.nav == Nav.home ? "Home" : "Library";
+                    text: Page.nav == Nav.home ? "Home" : Page.nav == Nav.recaps ? Recap.name : "Library";
                     color: Theme.text;
                     font-family: Theme.title-font;
                     font-size: Theme.title-size;
@@ -371,6 +372,7 @@ export component PagesView inherits Rectangle {
                         clicked => { Backend.show(i); }
                     }
                 }
+                if Page.nav == Nav.home && Recap.month != "": VerticalLayout { padding-top: 14px; padding-bottom: 4px; MonthCard { } }
                 if Phone.offline: HorizontalLayout {
                     spacing: 8px;
                     height: 32px;

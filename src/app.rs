@@ -8,6 +8,7 @@ use crate::{
     catalog::{Catalog, SignedOut},
     engine::cpal_output,
     error::Result,
+    genres::Genres,
     innertube::InnerTube,
     log,
     matching::Matcher,
@@ -15,6 +16,7 @@ use crate::{
     net::{Http, Origins, usable_proxy},
     os,
     player::Player,
+    plays::Plays,
     resolver::Resolver,
     room::live::Room,
     skips::Skips,
@@ -62,6 +64,10 @@ pub fn start(paths: Paths) -> Result<()> {
     if let Some(note) = proxy_note.map(String::from).or(cache_note) {
         player.say(&note);
     }
+    let (h, covers) = (http.clone(), paths.covers());
+    let colour = Box::new(move |url: &str| ui::images::colour(&h, &covers, url));
+    let plays = Arc::new(Plays::open(paths.plays(), settings.recap, colour));
+    let _ = player.plays.set(plays.clone());
     let catalog = Catalog::new(yt.clone(), account.clone());
     let ask = Catalog::new(yt.clone(), Arc::new(SignedOut));
     let search = Arc::new(move |q: &str| {
@@ -74,6 +80,7 @@ pub fn start(paths: Paths) -> Result<()> {
     let finder = matcher.clone();
     let _ = player.finder.set(Box::new(move |t| finder.find(t)));
     let spotify = Spotify::open(&paths.data);
+    let genres = Genres::open(paths.data.join("genres.json"));
     let room = Room::new(http.clone(), player.clone(), Box::new(ui::player_changed));
     room.set_named(settings.room_named);
     let settings = settings.into();
@@ -86,6 +93,8 @@ pub fn start(paths: Paths) -> Result<()> {
         account,
         spotify,
         matcher,
+        plays,
+        genres,
         resolver,
         http,
         yt,

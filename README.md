@@ -7,7 +7,7 @@
 
 **A small, native music player for Windows and Android, for YouTube Music and your Spotify library.**
 
-One 15 MB program with no background service and no open port.
+One 20 MB program with no background service and no open port.
 
 <a href="https://github.com/stakova/nadavoria/releases/latest/download/nadavoria-setup.exe"><img src="docs/buttons/installer.svg" alt="Download the installer for Windows" width="280"></a>
 &nbsp;
@@ -58,6 +58,10 @@ One 15 MB program with no background service and no open port.
   Nadavoria if you prefer. With another switch, it also shows when you listen with friends, and how
   many of you there are; the host's name shows only if the host allows it.
 - **Updates itself** when you say so: it tells you when a new version is out, and one click puts it in place.
+- **Your month in lights**: when a month ends, its Afterglow shows your top genre, artist, album and song, how long you
+  listened, and what you may not have noticed. Every song you played is a light, and they fly from one picture to the
+  next, while your most played songs of the month play and blend into each other. Save any of the pictures to share.
+  You find it in the menu and on top of Home. It is made on your device, from plays that never leave it.
 - **A window in the colour of the cover** that plays, and theme files to change everything about the look.
 - **Equalizer** — Under **Settings → Playback**, turn on the equalizer, then pick one of 18 presets by its curve or drag the six
   points from bass to treble. Every theme draws them in its own style. **Flat** brings back the original sound, and so
@@ -331,6 +335,10 @@ Nadavoria has no telemetry. It contacts:
   for your Home, library and lists, using your sign-in and a short-lived code; nothing runs in the background, and
   nothing you play or like here is reported to Spotify. To play one of its songs, Nadavoria searches YouTube Music
   for the title and artist, without your account.
+- **Apple's music search** (itunes.apple.com), when a month is over or you open a recap, to learn genres. For each artist you heard that
+  it was not asked about before it receives the artist's name and the title of one song, and nothing else about you. You can
+  switch this off in **Settings → Monthly recap**. The list of what you played stays on your device; you can stop it or delete
+  it there, too.
 - **Discord**, only if you switch on **Settings → Discord → Show what you play**. The Discord app on your PC
   receives the title, artist, album, times, and the public addresses of the cover and the song's page, and shows them on
   your profile until you pause or quit. With **Show when you listen with friends** on, it also receives how many people are in

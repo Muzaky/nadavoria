@@ -93,6 +93,40 @@ pub fn open(what: &str) -> std::io::Result<()> {
     std::process::Command::new("explorer.exe").arg(what).spawn().map(drop)
 }
 
+/// Keeps a picture among the user's own and shows it there. Says where it is.
+pub fn keep_picture(name: &str, png: &[u8]) -> Result<String> {
+    use windows::Win32::{
+        System::Com::CoTaskMemFree,
+        UI::Shell::{FOLDERID_Pictures, KF_FLAG_DEFAULT, SHGetKnownFolderPath},
+    };
+    // Whoever tries the app with another folder has the pictures there, too.
+    let tried = std::env::var_os("NADA_DATA").map(std::path::PathBuf::from);
+    let folder = match &tried {
+        Some(data) => data.join("pictures"),
+        None => unsafe {
+            let path = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)
+                .map_err(|e| Error::Refused(e.message()))?;
+            let folder = path.to_string().map(std::path::PathBuf::from);
+            CoTaskMemFree(Some(path.as_ptr().cast()));
+            folder.map_err(|_| Error::Refused("The Pictures folder has no readable name.".into()))?
+        }
+        .join("Nadavoria"),
+    };
+    let file = folder.join(name);
+    crate::store::write(&file, png)?;
+    Ok(format!("Saved in {}.", folder.display()))
+}
+
+/// How many minutes the clock here is ahead of UTC.
+pub fn utc_offset() -> i32 {
+    use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+    // 2 while it is summer time; Windows has no name for the constant here.
+    const DAYLIGHT: u32 = 2;
+    let mut zone = TIME_ZONE_INFORMATION::default();
+    let now = unsafe { GetTimeZoneInformation(&mut zone) };
+    -(zone.Bias + if now == DAYLIGHT { zone.DaylightBias } else { zone.StandardBias })
+}
+
 /// A desktop has no home screen to leave for.
 pub fn background() {}
 
@@ -127,3 +161,30 @@ pub fn hide() {}
 pub fn awake(_on: bool) {}
 
 pub fn share(_text: &str) {}
+
+/// Waits until the screen takes its next picture that is at least `least` after `last`.
+pub fn beat(last: std::time::Instant, least: std::time::Duration) {
+    use std::time::Duration;
+    use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
+    let mut info = DWM_TIMING_INFO { cbSize: size_of::<DWM_TIMING_INFO>() as u32, ..Default::default() };
+    let known = unsafe { DwmGetCompositionTimingInfo(Default::default(), &mut info) }.is_ok();
+    let rate = info.rateRefresh;
+    let one = if known && rate.uiNumerator >= 20 * rate.uiDenominator && rate.uiDenominator > 0 {
+        rate.uiDenominator as f32 / rate.uiNumerator as f32
+    } else {
+        1.0 / 60.0
+    };
+    let pictures = (least.as_secs_f32() / one - 0.1).ceil().max(1.0);
+    // Half of one before it, for the last wait ends with the picture itself.
+    let until = last + Duration::from_secs_f32(one * (pictures - 0.5));
+    loop {
+        let began = std::time::Instant::now();
+        // While the screen is off it does not wait.
+        if unsafe { DwmFlush() }.is_err() || began.elapsed() < Duration::from_micros(100) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if std::time::Instant::now() >= until {
+            return;
+        }
+    }
+}
