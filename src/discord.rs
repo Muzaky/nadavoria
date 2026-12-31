@@ -68,11 +68,13 @@ pub struct Discord {
     tell: Sender<Option<Value>>,
     /// The short status under the user's name is the app, not the song.
     pub names_app: bool,
+    /// It may tell of the room that this one is in.
+    pub tells_room: bool,
     told: Option<Told>,
 }
 
 impl Discord {
-    pub fn start(names_app: bool) -> Discord {
+    pub fn start(names_app: bool, tells_room: bool) -> Discord {
         let (tell, songs) = channel();
         let spawned = std::thread::Builder::new()
             .name("discord".into())
@@ -81,7 +83,7 @@ impl Discord {
         if let Err(e) = spawned {
             log::line(&format!("no thread for discord: {e}"));
         }
-        Discord { tell, names_app, told: None }
+        Discord { tell, names_app, tells_room, told: None }
     }
 
     /// Cheap when nothing changed, as it comes with every move of the position.
@@ -102,8 +104,8 @@ impl Discord {
         }
         let began = now_ms.saturating_sub((s.position_s * 1000.0) as u64);
         let length = if s.live { 0 } else { (s.duration_s * 1000.0) as u64 };
-        let room = (v.phase == Phase::In).then(|| {
-            let host = v.people.first().map(|p| p.name.clone()).unwrap_or_default();
+        let room = (self.tells_room && v.phase == Phase::In).then(|| {
+            let host = v.people.first().filter(|_| v.named).map(|p| p.name.clone()).unwrap_or_default();
             (host, v.people.len().max(1))
         });
         if let Some(was) = &self.told
@@ -450,7 +452,7 @@ mod tests {
         };
         let s =
             Snapshot { track: Some(track), playing: true, position_s: 10.0, duration_s: 200.0, ..Snapshot::default() };
-        (Discord { tell: channel().0, names_app: false, told: None }, s)
+        (Discord { tell: channel().0, names_app: false, tells_room: true, told: None }, s)
     }
 
     #[test]
@@ -510,6 +512,26 @@ mod tests {
     }
 
     #[test]
+    fn a_room_shows_only_as_far_as_both_want() {
+        use crate::room::say::Person;
+
+        let (mut d, s) = playing();
+        let person = |n, name: &str| Person { n, name: name.into(), ..Person::default() };
+        let mut v = View { phase: Phase::In, people: vec![person(0, "Muza"), person(1, "Sinta")], ..View::default() };
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert!(!told.to_string().contains("Muza"), "the host has not allowed it: {told}");
+        assert_eq!(told["assets"]["large_text"], "Listening together · +1 person");
+        v.named = true;
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!(told["assets"]["large_text"], "In Muza's room · +1 person");
+        d.tells_room = false;
+        let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
+        assert_eq!((&told["state"], &told["assets"]["large_text"]), (&json!("Tulus"), &json!("Manusia")));
+        v.people.pop();
+        assert!(d.news(&s, &v, 1_000_000).is_none(), "what is not told is no news");
+    }
+
+    #[test]
     fn a_room_shows_host_and_listener_count() {
         use crate::room::say::Person;
 
@@ -522,6 +544,7 @@ mod tests {
         assert_eq!(told["state"], "Tulus");
         assert_eq!(told["assets"]["large_text"], "Manusia");
 
+        v.named = true;
         // Joining the room puts the room status on the 3rd line, keeping artist uncluttered.
         v.phase = Phase::In;
         let told = d.news(&s, &v, 1_000_000).unwrap().unwrap();
