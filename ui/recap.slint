@@ -1,0 +1,390 @@
+// The recap of a month, for both: moving pictures over the whole window, painted by `src/ui/stage.rs` with their words.
+// Here are only the ways through them. They lie on a dark sky whatever the theme is, so they are white.
+import { Theme } from "theme.slint";
+import { Button, Cover, Edge, Hint, Ring } from "controls.slint";
+import { Glyph, Sign } from "phone/icons.slint";
+import { Recap } from "state.slint";
+
+component Round inherits Rectangle {
+    in property <Sign> sign;
+    in property <string> label;
+    in property <string> key;
+    in property <bool> enabled: true;
+    in property <length> side;
+    callback clicked;
+    width: root.side;
+    height: root.side;
+    border-radius: min(self.height / 2, Theme.corner-radius * 2);
+    background: touch.pressed ? #ffffff40 : root.enabled && touch.has-hover ? #ffffff26 : #ffffff00;
+    animate background { duration: Theme.quick; }
+    opacity: root.enabled ? 1 : 0.35;
+    animate opacity { duration: Theme.quick; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    scope := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+        touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    }
+    Glyph { x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; sign: root.sign; ink: #ffffff; size: root.side > 40px ? 24px : 20px; }
+    Hint { on: touch.has-hover && !touch.pressed; text: root.label + "  (" + root.key + ")"; }
+    Ring { on: scope.has-focus; radius: root.border-radius; ink: #ffffff; }
+}
+
+// A button on the sky.
+component Push inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: label.preferred-width + 36px;
+    border-radius: min(self.height / 2, Theme.corner-radius);
+    background: root.primary ? (touch.has-hover ? #ffffffd0 : #ffffff) : touch.has-hover ? #ffffff40 : #ffffff26;
+    animate background { duration: Theme.quick; }
+    opacity: root.enabled ? 1 : 0.6;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    scope := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { root.clicked(); return accept; }
+            reject
+        }
+        touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+        label := Text {
+            text: root.text;
+            font-size: Theme.text-size;
+            font-weight: 600;
+            color: root.primary ? #1a1030 : #ffffff;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Ring { on: scope.has-focus; radius: root.border-radius; ink: #ffffff; }
+}
+
+// A button of the title bar.
+component FrameButton inherits Rectangle {
+    in property <int> what;
+    in property <string> label;
+    width: 46px;
+    background: touch.has-hover ? (root.what == 2 ? #c42b1c : #ffffff2a) : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { Recap.frame(root.what); }
+    touch := TouchArea { clicked => { Recap.frame(root.what); } }
+    if root.what == 0: Rectangle { width: 10px; height: 1px; background: #ffffff; }
+    if root.what == 1 && !Recap.large: Rectangle { width: 10px; height: 10px; border-width: 1px; border-radius: 1.5px; border-color: #ffffff; }
+    if root.what == 1 && Recap.large: Rectangle {
+        width: 10px;
+        height: 10px;
+        Rectangle { x: 2px; y: 0; width: 8px; height: 1px; background: #ffffff; }
+        Rectangle { x: 9px; y: 0; width: 1px; height: 8px; background: #ffffff; }
+        Rectangle { x: 0; y: 2px; width: 8px; height: 8px; border-width: 1px; border-radius: 1.5px; border-color: #ffffff; }
+    }
+    if root.what == 2: Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: #ffffff;
+        stroke-width: 1px;
+        commands: "M0 0 L10 10 M10 0 L0 10";
+    }
+}
+
+component Shown inherits Rectangle {
+    in property <length> head;
+    in property <length> foot;
+    in property <length> button: 36px;
+    in property <bool> open;
+    property <int> end: Recap.cards.length - 1;
+    property <bool> tall: root.width < 600px || root.width < root.height;
+    property <bool> held;
+    // Also while a finger rests on it, to look.
+    property <bool> stands: root.held || (touch.pressed && touch.rests);
+    changed stands => { Recap.hold(root.stands); }
+
+    function show(i: int) {
+        if (i < 0 || i > root.end) { return; }
+        root.held = false;
+        if (i != Recap.at) {
+            Recap.run = 0;
+            Recap.at = i;
+            Recap.turned(i);
+        }
+    }
+    function hold() { root.held = !root.held; }
+    function measure() { Recap.sized(root.width, root.height, root.head, root.foot); }
+
+    changed width => { root.measure(); }
+    changed height => { root.measure(); }
+    changed head => { root.measure(); }
+    changed foot => { root.measure(); }
+    init => {
+        root.measure();
+        scope.focus();
+    }
+    changed open => { if (root.open) { root.held = false; root.measure(); scope.focus(); } }
+
+    background: Recap.record.width > 0 ? transparent : #0b0813;
+
+    scope := FocusScope {
+        focus-on-click: false;
+        // The keyboard stays in here, and no key means what it does elsewhere.
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { Recap.close(); return accept; }
+            if (e.text == Key.RightArrow || e.text == Key.PageDown) { root.show(Recap.at + 1); return accept; }
+            if (e.text == Key.LeftArrow || e.text == Key.PageUp) { root.show(Recap.at - 1); return accept; }
+            if (e.text == Key.Home) { root.show(0); return accept; }
+            if (e.text == Key.End) { root.show(root.end); return accept; }
+            if (e.text == Key.Space) { if (!e.repeat) { root.hold(); } return accept; }
+            if (e.text == "m" || e.text == "M") { if (!e.repeat) { Recap.set-music(!Recap.music); } return accept; }
+            if (e.text == "s" || e.text == "S") { if (!e.repeat && !Recap.saving) { Recap.save(); } return accept; }
+            if (e.text == Key.Backtab && self.has-focus) { return accept; }
+            if (e.text == Key.Tab || e.text == Key.Backtab) { return reject; }
+            accept
+        }
+        touch := TouchArea {
+            // The finger rests on it, to look.
+            property <bool> rests;
+            Timer { interval: 280ms; running: touch.pressed && !touch.rests; triggered => { touch.rests = true; } }
+            scroll-event => { accept }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) { self.rests = false; }
+                if (e.kind != PointerEventKind.up || e.button != PointerEventButton.left) { return; }
+                let x = self.mouse-x - self.pressed-x;
+                let y = self.mouse-y - self.pressed-y;
+                if (abs(x) > 40px && abs(x) > abs(y)) {
+                    root.show(Recap.at + (x < 0px ? 1 : -1));
+                } else if (y > 90px) {
+                    Recap.close();
+                } else if (!self.rests && abs(x) < 12px && abs(y) < 12px) {
+                    root.show(Recap.at + (self.mouse-x < root.width / 3 ? -1 : 1));
+                }
+            }
+        }
+
+        Image {
+            width: 100%;
+            height: 100%;
+            image-fit: fill;
+            image-rendering: Theme.pixel ? pixelated : smooth;
+            source <=> Recap.record;
+            changed source => { Recap.taken(); }
+            accessible-role: text;
+            accessible-label: Recap.cards[Recap.at];
+        }
+
+        if Recap.at == root.end && root.end > 0: VerticalLayout {
+            x: root.tall ? 22px : root.width * 0.065;
+            y: root.height - root.foot - 24px - self.height;
+            width: root.width - 2 * self.x;
+            height: self.preferred-height;
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                Push { height: root.tall ? 48px : 40px; text: Recap.saving ? "Saving…" : "Save picture"; primary: true; enabled: !Recap.saving; clicked => { Recap.save(); } }
+                Push { height: root.tall ? 48px : 40px; text: "See it again"; clicked => { root.show(0); } }
+            }
+        }
+
+        // The song that is heard.
+        credit := HorizontalLayout {
+            property <string> last;
+            property <string> heard: Recap.heard;
+            changed heard => { if (self.heard != "") { self.last = self.heard; } }
+            x: root.width - self.width - 20px;
+            y: root.height - root.foot - 22px;
+            width: min(self.preferred-width, root.width - 40px);
+            height: 16px;
+            spacing: 6px;
+            opacity: self.heard == "" ? 0 : 0.72;
+            animate opacity { duration: Theme.place; }
+            Glyph { sign: Sign.volume; ink: #ffffff; size: 16px; }
+            Text { text: credit.last; color: #ffffff; font-size: 12px; overflow: elide; vertical-alignment: center; accessible-role: text; }
+        }
+
+        if Recap.note != "": Rectangle {
+            x: (root.width - self.width) / 2;
+            y: root.height - root.foot - self.height - (Recap.at == root.end ? 88px : 36px);
+            width: min(said.preferred-width + 32px, root.width - 32px);
+            height: said.preferred-height + 20px;
+            border-radius: min(20px, Theme.corner-radius * 1.4);
+            background: #140f24f2;
+            said := Text {
+                x: 16px;
+                width: parent.width - 32px;
+                height: 100%;
+                text: Recap.note;
+                color: #ffffff;
+                font-size: Theme.text-size;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                accessible-role: text;
+            }
+            Timer { interval: 5s; running: true; triggered => { Recap.note = ""; } }
+        }
+
+        // How far it is, a piece for each card.
+        HorizontalLayout {
+            x: 24px;
+            y: root.head + 14px;
+            width: root.width - 48px;
+            height: 3px;
+            spacing: 4px;
+            for card[i] in Recap.cards: Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 1.5px;
+                background: #ffffff42;
+                Rectangle {
+                    x: 0;
+                    width: i < Recap.at || (i == Recap.at && Theme.still) ? parent.width : i == Recap.at ? parent.width * Recap.run : 0px;
+                    border-radius: parent.border-radius;
+                    background: #ffffff;
+                }
+            }
+        }
+        HorizontalLayout {
+            x: root.width - self.width - (root.button > 40px ? 12px : 18px);
+            y: root.head + 24px;
+            width: self.preferred-width;
+            height: root.button;
+            Round { side: root.button; sign: Recap.music ? Sign.volume : Sign.mute; label: Recap.music ? "Music off" : "Music on"; key: "M"; clicked => { Recap.set-music(!Recap.music); } }
+            Round { side: root.button; sign: Sign.download; label: "Save picture"; key: "S"; enabled: !Recap.saving; clicked => { Recap.save(); } }
+            Round { side: root.button; sign: Sign.left; label: "Back"; key: "←"; enabled: Recap.at > 0; clicked => { root.show(Recap.at - 1); } }
+            if !Theme.still: Round { side: root.button; sign: root.held ? Sign.play : Sign.pause; label: root.held ? "Go on" : "Hold"; key: "Space"; enabled: Recap.at < root.end; clicked => { root.hold(); } }
+            Round { side: root.button; sign: Sign.right; label: "Next"; key: "→"; enabled: Recap.at < root.end; clicked => { root.show(Recap.at + 1); } }
+            Round { side: root.button; sign: Sign.close; label: "Close"; key: "Esc"; clicked => { Recap.close(); } }
+        }
+        if Recap.bar > 0: HorizontalLayout {
+            x: root.width - self.width;
+            y: 0;
+            width: self.preferred-width;
+            height: Recap.bar;
+            FrameButton { what: 0; label: "Minimize"; }
+            FrameButton { what: 1; label: Recap.large ? "Restore" : "Maximize"; }
+            FrameButton { what: 2; label: "Close window"; }
+        }
+        // After the last button the keyboard begins again.
+        FocusScope {
+            width: 0px;
+            height: 0px;
+            focus-on-click: false;
+            changed has-focus => { if (self.has-focus) { scope.focus(); } }
+        }
+    }
+}
+
+export component RecapView inherits Rectangle {
+    in property <length> head;
+    in property <length> foot;
+    in property <length> button: 36px;
+    property <float> out: Recap.open ? 1 : 0;
+    animate out { duration: Theme.place * 1.4; easing: ease-out; }
+    visible: root.out > 0;
+    opacity: root.out;
+    property <bool> covers: root.out == 1 && Recap.record.width > 0;
+    changed covers => { Recap.covers = root.covers; }
+    if Recap.open || root.out > 0: Shown {
+        width: 100%;
+        height: 100%;
+        head: root.head;
+        foot: root.foot;
+        button: root.button;
+        open: Recap.open;
+    }
+}
+
+// The month on Home, a step away from its recap.
+export component MonthCard inherits Rectangle {
+    height: 82px;
+    border-radius: min(20px, Theme.corner-radius * 1.4);
+    clip: true;
+    // The evening that its recap opens with.
+    background: @linear-gradient(100deg, #2a1650 0%, #6e2168 46%, #c9445a 80%, #f08a4e 100%);
+    accessible-role: button;
+    accessible-label: "Your " + Recap.month + " " + Recap.name + ", " + Recap.month-note;
+    accessible-action-default => { Recap.open-month(); }
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == Key.Space) { Recap.open-month(); return accept; }
+            reject
+        }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { Recap.open-month(); } }
+        Rectangle {
+            background: touch.pressed ? #ffffff2e : touch.has-hover ? #ffffff17 : #ffffff00;
+            animate background { duration: Theme.quick; }
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 16px;
+            spacing: 14px;
+            VerticalLayout { alignment: center; Cover { width: 58px; height: 58px; round: true; url: Recap.month-link; background: #00000030; } }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text { text: Recap.month + " " + Recap.name; color: #ffffff; font-family: Theme.title-font; font-size: Theme.text-size * 1.3; font-weight: 700; overflow: elide; accessible-role: none; }
+                Text { text: Recap.month-note; color: #ffffffe0; font-size: Theme.small-size; overflow: elide; accessible-role: none; }
+            }
+            VerticalLayout { alignment: center; Glyph { sign: Sign.play; ink: #ffffff; size: 28px; } }
+        }
+    }
+    Ring { on: scope.has-focus; radius: root.border-radius; ink: #ffffff; }
+}
+
+// Says that a month is over, above the player. The parent places it.
+export component RecapOffer inherits Rectangle {
+    in property <bool> shows;
+    in property <length> button: 36px;
+    out property <float> out: root.shows ? 1 : 0;
+    animate out { duration: Theme.place; easing: ease-out; }
+    visible: root.out > 0;
+    opacity: root.out;
+    height: max(68px, row.preferred-height);
+    border-radius: min(24px, Theme.corner-radius * 1.4);
+    background: Theme.raised;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: Theme.shadow;
+    TouchArea { }
+    if Theme.pixel: Edge { }
+    row := HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 44px;
+                height: 44px;
+                source: Recap.offered == "" ? @image-url("") : Recap.sun;
+                image-rendering: Theme.pixel ? pixelated : smooth;
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: "Your " + Recap.offered + " " + Recap.name;
+                color: Theme.text;
+                font-size: Theme.text-size;
+                font-weight: 600;
+                wrap: word-wrap;
+                accessible-role: text;
+            }
+        }
+        VerticalLayout { alignment: center; Button { height: root.button; text: "Later"; enabled: root.shows; clicked => { Recap.later(); } } }
+        VerticalLayout { alignment: center; Button { height: root.button; text: "Look"; primary: true; enabled: root.shows; clicked => { Recap.look(); } } }
+    }
+}

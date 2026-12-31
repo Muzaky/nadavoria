@@ -1,16 +1,18 @@
 import { Spot, Stage, Theme, Tile } from "theme.slint";
 import { Button, Cover, Edge, Hint, Icon, IconButton, Ring, Scene, Scroll } from "controls.slint";
-import { Backend, Lists, Nav, Now, Page, Phone, Prefs, Sleep, Tip, Together, Update, Words } from "state.slint";
+import { Backend, Lists, Nav, Now, Page, Phone, Prefs, Recap, Sleep, Tip, Together, Update, Words } from "state.slint";
 import { NewsLines } from "news.slint";
+import { Glyph, Sign } from "phone/icons.slint";
 import { PlayBar } from "playbar.slint";
 import { Content } from "pages.slint";
 import { ListsView } from "lists.slint";
+import { RecapOffer, RecapView } from "recap.slint";
 import { RoomMenu } from "room.slint";
 import { SleepMenu } from "sleep.slint";
 export { Tray, TrayMenu } from "tray.slint";
 export { Floating } from "floating.slint";
 
-export { Backend, Lists, Now, Page, Phone, Prefs, Sleep, Spot, Stage, Theme, Tile, Together, Update, Words }
+export { Backend, Lists, Now, Page, Phone, Prefs, Recap, Sleep, Spot, Stage, Theme, Tile, Together, Update, Words }
 
 component NavItem inherits Rectangle {
     in property <Nav> to;
@@ -41,6 +43,14 @@ component NavItem inherits Rectangle {
             text: root.icon;
             font-size: 18px;
             color: root.ink;
+        }
+        // The font has no setting sun.
+        if root.icon == "": Glyph {
+            x: root.beside ? 16px : (root.width - self.width) / 2;
+            y: root.beside ? (root.height - self.height) / 2 : 9px;
+            sign: Sign.sunset;
+            ink: root.ink;
+            size: 22px;
         }
         Text {
             x: root.beside ? 52px : 0px;
@@ -92,7 +102,7 @@ component Rail inherits Rectangle {
     property <bool> beside: self.width >= 150px;
     property <length> item: root.beside ? 44px : 56px;
     property <int> at: Page.nav == Nav.home ? 0 : Page.nav == Nav.search ? 1 : Page.nav == Nav.queue || Page.nav == Nav.now-playing ? 2
-        : Page.nav == Nav.library || Page.nav == Nav.history ? 3 : Page.nav == Nav.settings ? 4 : -1;
+        : Page.nav == Nav.library || Page.nav == Nav.history ? 3 : Page.nav == Nav.recaps ? 4 : Page.nav == Nav.settings ? 5 : -1;
     // Where the mark was last, when the page is none of these.
     property <int> last;
     changed at => { if (root.at >= 0) { root.last = root.at; } }
@@ -122,6 +132,7 @@ component Rail inherits Rectangle {
         { to: Nav.search, icon: "\u{E721}", text: "Search" },
         { to: Nav.queue, icon: "\u{E90B}", text: "Queue" },
         { to: Nav.library, icon: "\u{E8F1}", text: "Library" },
+        { to: Nav.recaps, icon: "", text: Recap.name },
         { to: Nav.settings, icon: "\u{E713}", text: "Settings" },
     ]: NavItem {
         x: 8px;
@@ -143,7 +154,7 @@ export component AppWindow inherits Window {
     preferred-height: 720px;
     min-width: 720px;
     min-height: 480px;
-    background: mist.covers || Theme.pixel || Theme.drawn ? Theme.background : @linear-gradient(160deg, Theme.background, Theme.background-end);
+    background: Recap.covers ? #000000 : mist.covers || Theme.pixel || Theme.drawn ? Theme.background : @linear-gradient(160deg, Theme.background, Theme.background-end);
     default-font-family: Theme.font;
     default-font-size: Theme.text-size;
 
@@ -182,6 +193,9 @@ export component AppWindow inherits Window {
     init => { keys.focus(); }
 
     keys := FocusScope {
+        // While the recap lies under the title bar, all else keeps its place.
+        y: Recap.bar;
+        height: root.height - Recap.bar;
         focus-on-click: false;
         focus-on-tab-navigation: false;
         key-pressed(e) => {
@@ -211,10 +225,11 @@ export component AppWindow inherits Window {
             if (e.text == "r" || e.text == "R") { Backend.repeat(); return accept; }
             reject
         }
-        mist := Mist { width: 100%; height: 100%; }
+        mist := Mist { width: 100%; height: 100%; visible: !Recap.covers; }
         backdrop := Rectangle {
+            visible: !Recap.covers;
             // The words keep to the left of it. As in `tools/stage.html` of `nadavoria-themes`.
-            property <length> room: min((root.width - Theme.sidebar-width) * 0.45, (root.height - Theme.player-height - 28px) * 670 / 604);
+            property <length> room: min((root.width - Theme.sidebar-width) * 0.45, (keys.height - Theme.player-height - 28px) * 670 / 604);
             out property <length> column: Theme.drawn && !Theme.light && self.room >= 380px ? self.room : 0px;
             property <bool> drawn: Theme.drawn;
             // On another screen it may have the same size in more pixels.
@@ -222,7 +237,7 @@ export component AppWindow inherits Window {
             width: 100%;
             height: 100%;
             clip: true;
-            function tell() { if (Theme.drawn) { Backend.staged(self.width, self.height, self.column, root.height - Theme.player-height - 28px); } }
+            function tell() { if (Theme.drawn) { Backend.staged(self.width, self.height, self.column, keys.height - Theme.player-height - 28px); } }
             changed width => { self.tell(); }
             changed height => { self.tell(); }
             changed column => { self.tell(); }
@@ -241,18 +256,19 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if Theme.pixel: Scene { width: 100%; height: 100%; beat: Math.floor(Now.position); }
+        if Theme.pixel && !Recap.covers: Scene { width: 100%; height: 100%; beat: Math.floor(Now.position); }
         // The title bar has the colour of the upper left corner, all along.
         Rectangle {
             x: 0;
             y: 0;
             width: root.width - backdrop.column;
             height: 96px;
-            visible: !Theme.pixel;
+            visible: !Theme.pixel && !Recap.covers;
             background: @linear-gradient(180deg, Theme.background, Theme.background.with-alpha(0));
         }
-        Rail { x: 0; y: 0; width: Theme.sidebar-width; height: root.height; }
+        Rail { x: 0; y: 0; width: Theme.sidebar-width; height: keys.height; visible: !Recap.covers; }
         content := Content {
+            visible: !Recap.covers;
             x: Theme.sidebar-width;
             y: 0;
             width: root.width - self.x - backdrop.column;
@@ -261,8 +277,9 @@ export component AppWindow inherits Window {
             landed: art.landed;
         }
         player := PlayBar {
+            visible: !Recap.covers;
             x: 12px;
-            y: root.height - self.height - 12px;
+            y: keys.height - self.height - 12px;
             width: root.width - 24px;
             away: art.way;
             lyrics => { art.turn(); }
@@ -283,7 +300,7 @@ export component AppWindow inherits Window {
             y: self.mix(self.slot-y, content.top);
             width: self.mix(player.slot-side, content.side);
             height: self.width;
-            visible: Now.any;
+            visible: Now.any && !Recap.covers;
             border-radius: min(Theme.cover-radius, self.width * (0.19 - 0.05 * self.way));
             background: Theme.raised;
             drop-shadow-blur: 40px;
@@ -360,7 +377,7 @@ export component AppWindow inherits Window {
             visible: self.out > 0;
             opacity: self.out;
             x: (root.width - self.width) / 2;
-            y: player.y - self.height - 12px - offer.out * (offer.height + 12px) + (Theme.still ? 0px : (1 - self.out) * 24px);
+            y: player.y - self.height - 12px - offer.out * (offer.height + 12px) - month.out * (month.height + 12px) + (Theme.still ? 0px : (1 - self.out) * 24px);
             width: min(root.width - 48px, words.preferred-width + 84px + (Together.can-undo ? undo.preferred-width : 0px));
             height: max(48px, words.preferred-height + 22px);
             border-radius: min(24px, Theme.corner-radius * 1.4);
@@ -400,6 +417,13 @@ export component AppWindow inherits Window {
             anchor: { x: player.x + player.people-middle, y: player.y - 8px };
             closed => { root.alone(); }
         }
+        month := RecapOffer {
+            shows: Recap.offered != "" && !Update.offered && !Recap.open;
+            x: (root.width - self.width) / 2;
+            y: player.y - self.height - 12px + (Theme.still ? 0px : (1 - self.out) * 24px);
+            width: min(root.width - 48px, 520px);
+        }
+        RecapView { y: -Recap.bar; width: 100%; height: root.height; head: Recap.bar; }
         tip := Rectangle {
             property <bool> shows: Tip.text != "";
             property <string> last;
@@ -417,7 +441,8 @@ export component AppWindow inherits Window {
             width: min(root.width - 16px, name.preferred-width + 24px);
             height: name.preferred-height + 14px;
             x: clamp(Tip.at.x - self.width / 2, 8px, root.width - self.width - 8px);
-            y: Tip.at.y - self.height - 8px >= 8px ? Tip.at.y - self.height - 8px : Tip.at.y + Tip.below + 8px;
+            property <length> at: Tip.at.y - Recap.bar;
+            y: self.at - self.height - 8px >= 8px ? self.at - self.height - 8px : self.at + Tip.below + 8px;
             border-radius: min(self.height / 2, Theme.corner-radius);
             background: Theme.text;
             drop-shadow-blur: 16px;
@@ -435,7 +460,7 @@ export component AppWindow inherits Window {
             }
         }
         offer := Rectangle {
-            property <float> out: Update.offered ? 1 : 0;
+            property <float> out: Update.offered && !Recap.open ? 1 : 0;
             animate out { duration: Theme.place; easing: ease-out; }
             property <bool> tells: Update.news.length > 0;
             visible: self.out > 0;

@@ -31,6 +31,14 @@ src/blend.rs              where one song goes over into the next, on the beat wh
 src/blend/beat_this.rs    the optional Beat This! worker (Windows x64), which finds beats and voices for AutoMix; scripts/beat-this.py
                           builds it from beat-this.cpp into a folder beside the exe. Without it, signal analysis does the work
 src/rate.rs, stretch.rs   a song at another sample rate, so that the sound output stays open; at another speed with its own pitch
+src/plays.rs              the plays on this device, for the monthly recap: one small file of lines for each month, written on
+                          a thread of its own; src/recap.rs sums a month up (its name, Afterglow, is `recap::NAME`)
+src/genres.rs             an artist's genre, from Apple's music search; none rather than a wrong one
+src/ui/recaps.rs          the recap in the window: its words, colours, notice and saving; ui/recap.slint shows it, for both;
+                          ui/stage.rs lays each card out and has it painted on a thread, ui/letters.rs its words,
+                          ui/glow.rs the small record of a month, ui/poster.rs the picture to share
+lights/                   the painter of the recap's moving pictures, a crate of its own so that it is compiled for speed;
+                          assets/sofia/ holds the recap's fonts (OFL)
 src/discord.rs            what plays, on the user's Discord profile, through Discord's named pipe; off by default
 src/browser.rs            the WebView2 window that the sign-ins share
 src/spotify.rs            Spotify: signing in keeps the sp_dc cookie sealed (DPAPI) in spotify/session.dpapi;
@@ -41,6 +49,7 @@ src/ui/theirs.rs          Spotify in the window: the two homes in one, its libra
 src/room.rs, src/room/    "Listen with friends": the clock and the correction (room.rs), what the apps say to each other
                           (say.rs), the connection to the pipe and its encryption (link.rs), the room itself (live.rs);
                           its thread and connection exist only while a room is open. `NADAVORIA_ROOMS` names another pipe
+src/player/score.rs       the music behind the recap: an engine of its own, outside of queue, history and Discord
 src/player/room.rs        what the player does for a room, and what a friend may do in it
 ui/room.slint             its panel, for both; src/ui/room.rs fills it and takes invites (`nadavoria://join/<code>`)
 pipe/                     the server that joins the apps of a room and passes bytes on; a crate of its own (`cd pipe`)
