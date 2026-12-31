@@ -470,7 +470,7 @@ impl Ui {
             m.show(s);
         }
         if let Some(d) = &mut *self.outside.discord.borrow_mut() {
-            d.show(s);
+            d.show(s, &self.app.room.view());
         }
     }
 }
